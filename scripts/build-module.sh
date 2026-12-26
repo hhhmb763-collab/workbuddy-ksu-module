@@ -121,7 +121,7 @@ chmod 755 "$MROOT"/payload/run/*.sh \
   "$MROOT"/payload/upstream/trial_bin "$MROOT"/payload/upstream/activity_bin \
   "$MROOT"/payload/upstream/*.sh "$MROOT"/payload/upstream/scripts/*.py 2>/dev/null || true
 chmod 755 "$MROOT"/service.sh "$MROOT"/action.sh "$MROOT"/uninstall.sh \
-  "$MROOT"/emulated-soft-reboot.sh "$MROOT"/hotinstall.sh "$MROOT"/customize.sh 2>/dev/null || true
+  "$MROOT"/emulated-soft-reboot.sh "$MROOT"/hotinstall.sh "$MROOT"/hotinstall-bg.sh "$MROOT"/customize.sh 2>/dev/null || true
 
 ZIP="workbuddy_ksu-${VERSION}.zip"
 rm -f "$OUT_DIR/$ZIP"

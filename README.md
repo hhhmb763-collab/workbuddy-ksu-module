@@ -241,7 +241,8 @@ module/
   run/                     # rootfs 内的启停脚本（由管理器调用）
   webroot/                 # 模块 WebUI（index.html / app.js / style.css）
   module.prop.in           # 版本占位模板
-  hotinstall.sh            # KernelSU 热安装钩子
+  hotinstall.sh            # KernelSU 热安装钩子（setsid 脱离安装器）
+  hotinstall-bg.sh         # 热安装后的后台热重启worker
   customize.sh service.sh action.sh uninstall.sh emulated-soft-reboot.sh
 ci/rootfs.Dockerfile       # arm64 Python rootfs 构建文件
 scripts/

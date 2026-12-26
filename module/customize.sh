@@ -29,7 +29,7 @@ ui_print "- 设置脚本权限…"
 # explicitly, including payload binaries/scripts and the proot loader.
 chmod 755 "$MODPATH/bin/proot" "$MODPATH/bin/wbctl" "$MODPATH/bin/wbwatch.sh" "$MODPATH/libexec/proot/loader" \
   "$MODPATH/service.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" \
-  "$MODPATH/emulated-soft-reboot.sh" "$MODPATH/hotinstall.sh" 2>/dev/null
+  "$MODPATH/emulated-soft-reboot.sh" "$MODPATH/hotinstall.sh" "$MODPATH/hotinstall-bg.sh" 2>/dev/null
 chmod 755 "$MODPATH"/payload/run/*.sh 2>/dev/null
 chmod 755 "$MODPATH"/payload/upstream/wb2api "$MODPATH"/payload/upstream/signin_bin \
   "$MODPATH"/payload/upstream/login "$MODPATH"/payload/upstream/credit \
@@ -46,6 +46,7 @@ set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/emulated-soft-reboot.sh" 0 0 0755
 set_perm "$MODPATH/hotinstall.sh" 0 0 0755
+set_perm "$MODPATH/hotinstall-bg.sh" 0 0 0755
 for f in "$MODPATH"/payload/upstream/wb2api "$MODPATH"/payload/upstream/signin_bin \
          "$MODPATH"/payload/upstream/login "$MODPATH"/payload/upstream/credit \
          "$MODPATH"/payload/upstream/trial_bin "$MODPATH"/payload/upstream/activity_bin \
