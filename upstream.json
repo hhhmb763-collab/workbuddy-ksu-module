@@ -1,0 +1,9 @@
+{
+  "tag": "v2.12.13",
+  "asset": "workbuddy-manager-v2.12.13.tar.gz",
+  "url": "https://github.com/ithtelab/workbuddy-manager/releases/download/v2.12.13/workbuddy-manager-v2.12.13.tar.gz",
+  "sha256": "ccb43df3e6468d3b2d3bb54938cdac4ee247d6f938c2d33ac23bdd330940793d",
+  "upstream_id": "8f1389cecdf8fcf97ab9dec4c058999668e55bed7f4ee12a911c44c6d6902f33",
+  "published_at": "2026-12-25T12:06:31Z",
+  "release_url": "https://github.com/ithtelab/workbuddy-manager/releases/tag/v2.12.13"
+}

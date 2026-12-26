@@ -1,0 +1,7 @@
+id=workbuddy_ksu
+name=WorkBuddy 面板与网关
+version=@VERSION@
+versionCode=@VERSION_CODE@
+author=hhhmb763-collab
+description=在 KernelSU 中运行 WorkBuddy 网关（workbuddy2api）与管理面板（workbuddy-manager），自带 WebUI 控制台。
+updateJson=https://github.com/@REPO@/releases/latest/download/update.json

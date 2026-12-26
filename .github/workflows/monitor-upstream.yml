@@ -1,0 +1,57 @@
+name: Monitor upstream
+
+on:
+  schedule:
+    # every 6 hours; adjust the minute so scheduled runs don't pile up at :00
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_revision:
+        description: '上游没有新版本时也把模块 revision +1 并发布'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: monitor-upstream
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: Detect, adapt and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Configure git identity
+        run: |
+          git config user.name "workbuddy-ksu-bot"
+          git config user.email "workbuddy-ksu-bot@users.noreply.github.com"
+
+      - name: Check upstream and run cloud release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FORCE_REVISION: ${{ github.event_name == 'workflow_dispatch' && inputs.force_revision && '1' || '0' }}
+          MONITOR_LOG: ${{ github.workspace }}/monitor-upstream.log
+        run: |
+          set -euo pipefail
+          bash scripts/monitor-upstream.sh
+
+      - name: Upload monitor log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-upstream-log
+          path: monitor-upstream.log
+          if-no-files-found: ignore
+          retention-days: 30
