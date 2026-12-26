@@ -693,9 +693,69 @@ cmd_logs() {
   return 0
 }
 
+agent_running() {
+  service_running "$AGENT_PID" agent
+}
+
+agent_request() {
+  # Ask the host agent (root cgroup) to run a whitelisted control command, so
+  # services are not launched inside the KernelSU Manager app's cgroup. When
+  # the Manager app is backgrounded/force-stopped, those children would be
+  # frozen or killed together with the app.
+  _ar_req=$1
+  _ar_dir="$RUN_DIR/agent"
+  mkdir -p "$_ar_dir" || return 1
+  _ar_id="$$.$(date +%s 2>/dev/null)"
+  _ar_file="$_ar_dir/req.$_ar_id"
+  printf '%s\n' "$_ar_req" > "$_ar_file.tmp" || return 1
+  mv "$_ar_file.tmp" "$_ar_file" || { rm -f "$_ar_file.tmp"; return 1; }
+  i=0
+  while [ ! -f "$_ar_dir/res.$_ar_id" ] && [ "$i" -lt 600 ]; do
+    sleep 0.5
+    i=$((i + 1))
+  done
+  if [ ! -f "$_ar_dir/res.$_ar_id" ]; then
+    rm -f "$_ar_file" "$_ar_dir/res.$_ar_id.tmp"
+    err "控制代理超时（宿主代理未响应）"
+    return 1
+  fi
+  _ar_status=$(head -n 1 "$_ar_dir/res.$_ar_id")
+  _ar_body=$(tail -n +2 "$_ar_dir/res.$_ar_id")
+  rm -f "$_ar_dir/res.$_ar_id"
+  [ -n "$_ar_body" ] && printf '%s\n' "$_ar_body"
+  [ "$_ar_status" = "ok" ]
+}
+
 main() {
   cmd=${1:-status}
   [ $# -gt 0 ] && shift
+  # Delegate control mutations to the host agent before taking the local lock.
+  # Agent runs the same wbctl with WB_AGENT_DIRECT=1, so there is no recursion.
+  case "$cmd" in
+    service)
+      if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running; then
+        _act=${1:-}; _tgt=${2:-all}
+        case "$_act:$_tgt" in
+          start:all|stop:all|restart:all|start:upstream|stop:upstream|restart:upstream|start:manager|stop:manager|restart:manager)
+            agent_request "${_act}-${_tgt}"
+            return $?
+            ;;
+        esac
+      fi
+      ;;
+    set-ports)
+      if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running && valid_port "${1:-}" && valid_port "${2:-}"; then
+        agent_request "set-ports ${1:-} ${2:-}"
+        return $?
+      fi
+      ;;
+    watcher-start)
+      if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running; then
+        agent_request watcher-start
+        return $?
+      fi
+      ;;
+  esac
   case "$cmd" in
     service|set-autostart|set-ports|watcher-start|watcher-stop|agent-start|agent-stop) acquire_lock || return 1 ;;
   esac

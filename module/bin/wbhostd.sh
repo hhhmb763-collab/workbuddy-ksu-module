@@ -56,8 +56,21 @@ while true; do
     rc=1
     if [ -f "$WB" ]; then
       case "$action" in
-        start-upstream) out=$(sh "$WB" service start upstream 2>&1); rc=$? ;;
-        stop-upstream)  out=$(sh "$WB" service stop upstream 2>&1); rc=$? ;;
+        start-upstream|stop-upstream|restart-upstream|start-manager|stop-manager|restart-manager)
+          _act=${action%%-*}; _tgt=${action##*-}
+          out=$(WB_AGENT_DIRECT=1 sh "$WB" service "$_act" "$_tgt" 2>&1); rc=$? ;;
+        start-all|stop-all|restart-all)
+          _act=${action%%-*}
+          out=$(WB_AGENT_DIRECT=1 sh "$WB" service "$_act" all 2>&1); rc=$? ;;
+        watcher-start)
+          out=$(WB_AGENT_DIRECT=1 sh "$WB" watcher-start 2>&1); rc=$? ;;
+        "set-ports "*)
+          set -- $action
+          case "${2:-}" in ''|*[!0-9]*) out="invalid set-ports request";; *)
+            case "${3:-}" in ''|*[!0-9]*) out="invalid set-ports request";; *)
+              out=$(WB_AGENT_DIRECT=1 sh "$WB" set-ports "$2" "$3" 2>&1); rc=$? ;;
+            esac ;;
+          esac ;;
         *) out="unknown request: $action" ;;
       esac
     else
