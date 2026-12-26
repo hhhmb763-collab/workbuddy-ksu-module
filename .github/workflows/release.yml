@@ -118,6 +118,16 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
 
+      - name: Install Rust for ksud-compatible zip extraction check
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify with Rust zip crate (same family as ksud)
+        run: |
+          set -euo pipefail
+          cargo run --quiet --manifest-path ci/verify-zip-rs/Cargo.toml -- dist/workbuddy_ksu-${VERSION}.zip
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+
       - name: Build Release metadata
         env:
           VERSION: ${{ steps.meta.outputs.version }}

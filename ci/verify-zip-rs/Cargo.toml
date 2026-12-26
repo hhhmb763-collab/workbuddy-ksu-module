@@ -1,0 +1,8 @@
+[package]
+name = "verify-zip-rs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Same major zip crate family used by KernelSU ksud.
+zip = "9"

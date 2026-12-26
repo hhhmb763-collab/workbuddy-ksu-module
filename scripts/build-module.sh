@@ -125,7 +125,7 @@ chmod 755 "$MROOT"/service.sh "$MROOT"/action.sh "$MROOT"/uninstall.sh \
 
 ZIP="workbuddy_ksu-${VERSION}.zip"
 rm -f "$OUT_DIR/$ZIP"
-( cd "$MROOT" && zip -qr9 "$OUT_DIR/$ZIP" . )
+python3 "$ROOT/scripts/pack-module.py" "$MROOT" "$OUT_DIR/$ZIP"
 echo "[build] wrote $OUT_DIR/$ZIP ($(du -h "$OUT_DIR/$ZIP" | awk '{print $1}'))"
 
 ZIP_SHA256=$(sha256sum "$OUT_DIR/$ZIP" | awk '{print $1}')

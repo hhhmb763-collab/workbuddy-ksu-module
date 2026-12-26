@@ -3,3 +3,5 @@ work/
 monitor-upstream.log
 node_modules/
 *.log
+__pycache__/
+*.pyc

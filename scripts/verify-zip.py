@@ -29,6 +29,24 @@ EXECUTABLES = [
 def main(path: str) -> int:
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
+        # Exercise the same decompression path for every entry (CRC included),
+        # not just the central-directory listing.
+        bad = z.testzip()
+        if bad is not None:
+            print(f'zip CRC/deflate check failed at {bad}', file=sys.stderr)
+            return 1
+        infos = z.infolist()
+        if not infos or infos[0].filename != 'module.prop':
+            print('module.prop must be the first zip entry', file=sys.stderr)
+            return 1
+        rootfs = z.getinfo('rootfs.tar.gz')
+        if rootfs.compress_type != zipfile.ZIP_STORED:
+            print('rootfs.tar.gz must be stored (not deflated)', file=sys.stderr)
+            return 1
+        for info in infos:
+            if info.flag_bits & 0x08:
+                print(f'{info.filename} uses a data descriptor; avoid for installer compatibility', file=sys.stderr)
+                return 1
         missing = sorted(REQUIRED - names)
         if missing:
             print(f'module zip missing files: {missing}', file=sys.stderr)

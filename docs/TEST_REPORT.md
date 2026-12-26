@@ -62,6 +62,7 @@
 - Release 工作流：同版本已有 zip 时跳过重建、下载既有资产并只补缺失资产；`monitor-upstream.sh` 判定「已发布」会检查非 draft 且 zip/update.json/changelog.txt/module-meta.json/SHA256SUMS 齐全，缺失则自动重试。
 - WebUI 新增「启动热停用监听」「启动控制代理」按钮，并在状态里显示 watcher/agent 是否运行；jsdom 模拟 `ksu.exec` 测试通过。
 - 复审次要项：watcher/agent 锁 owner 未写入时的等待窗口、`start_manager` 记录代理启动失败、软重启 `WB_STOP_WAIT=1`、monitor 本地脏工作区拒绝运行；Release 工作流在已有 zip 时仍刷新 update.json/changelog/module-meta 元数据资产，module-meta 增加 `upstream_sha256`。
+- Issue #3（真机刷入 `specified file not found in archive` / `corrupt deflate stream`）：打包改为 `scripts/pack-module.py`（Python zipfile，无额外字段，`module.prop` 首位，`rootfs.tar.gz` stored）；`verify-zip.py` 增加全量 CRC/deflate 读取、module.prop 首位、rootfs stored、无 data descriptor 检查；CI/Release 增加 Rust `zip` crate 解压校验（与 ksud 同族实现）。版本升至 v0.0.2。
 
 本次未触发云端构建（按要求只提交 PR）；CI 的 zip 清单/权限校验步骤已补充，最终应在合并前跑一次完整 CI。
 
