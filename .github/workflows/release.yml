@@ -57,12 +57,45 @@ jobs:
           echo "skip_build=$skip" >> "$GITHUB_OUTPUT"
           echo "existing release zip present: $skip"
 
+      - name: Prepare build directories
+        if: steps.release-check.outputs.skip_build != 'true'
+        run: mkdir -p work ci/rootfs-context
+
+      - name: Cache upstream release tarball
+        if: steps.release-check.outputs.skip_build != 'true'
+        id: cache-upstream
+        uses: actions/cache@v4
+        with:
+          path: work/upstream.tar.gz
+          key: upstream-${{ steps.meta.outputs.tag }}-${{ steps.meta.outputs.sha }}
+
+      - name: Cache arm64 Python rootfs
+        if: steps.release-check.outputs.skip_build != 'true'
+        id: cache-rootfs
+        uses: actions/cache@v4
+        with:
+          path: work/rootfs.tar.gz
+          key: rootfs-${{ runner.os }}-${{ steps.meta.outputs.sha }}-${{ hashFiles('ci/rootfs.Dockerfile') }}
+
+      - name: Cache Go modules and build cache
+        if: steps.release-check.outputs.skip_build != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-1.22.5-${{ steps.meta.outputs.sha }}
+          restore-keys: |
+            go-1.22.5-
+
       - name: Download and verify upstream release
         if: steps.release-check.outputs.skip_build != 'true'
         run: |
           set -euo pipefail
           mkdir -p work
-          curl -fsSL "${{ steps.meta.outputs.url }}" -o work/upstream.tar.gz
+          if [ ! -f work/upstream.tar.gz ]; then
+            curl -fsSL "${{ steps.meta.outputs.url }}" -o work/upstream.tar.gz
+          fi
           echo "${{ steps.meta.outputs.sha }}  work/upstream.tar.gz" | sha256sum -c -
           tar -xzf work/upstream.tar.gz -C work
           SRC="work/workbuddy-manager-${{ steps.meta.outputs.tag }}"
@@ -70,6 +103,13 @@ jobs:
           test -f "$SRC/web/out/index.html"
           test -f "$SRC/upstream/go.mod"
           echo "$SRC" > work/upstream-root.txt
+
+      - name: Cache Go toolchain
+        if: steps.release-check.outputs.skip_build != 'true'
+        uses: actions/cache@v4
+        with:
+          path: /opt/hostedtoolcache/go/1.22.5
+          key: go-toolchain-1.22.5-${{ runner.os }}
 
       - name: Set up Go for arm64 cross build
         if: steps.release-check.outputs.skip_build != 'true'
@@ -79,25 +119,30 @@ jobs:
           cache: false
 
       - name: Set up QEMU and Buildx
-        if: steps.release-check.outputs.skip_build != 'true'
+        if: steps.release-check.outputs.skip_build != 'true' && steps.cache-rootfs.outputs.cache-hit != 'true'
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
-        if: steps.release-check.outputs.skip_build != 'true'
+        if: steps.release-check.outputs.skip_build != 'true' && steps.cache-rootfs.outputs.cache-hit != 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Build arm64 Python rootfs
-        if: steps.release-check.outputs.skip_build != 'true'
+        if: steps.release-check.outputs.skip_build != 'true' && steps.cache-rootfs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           SRC="work/workbuddy-manager-${{ steps.meta.outputs.tag }}"
           mkdir -p ci/rootfs-context
           cp "$SRC/server/requirements.txt" ci/rootfs-context/requirements.txt
           docker buildx build --platform linux/arm64 --load \
+            --cache-from type=gha --cache-to type=gha,mode=max \
             -f ci/rootfs.Dockerfile -t wb-rootfs:ci ci/rootfs-context
           cid=$(docker create --platform linux/arm64 wb-rootfs:ci)
           docker export "$cid" | gzip -6 > work/rootfs.tar.gz
           docker rm "$cid" >/dev/null
           ls -lh work/rootfs.tar.gz
+
+      - name: Ensure rootfs tarball exists
+        if: steps.release-check.outputs.skip_build != 'true'
+        run: test -f work/rootfs.tar.gz
 
       - name: Assemble KernelSU module zip
         if: steps.release-check.outputs.skip_build != 'true'
@@ -117,6 +162,19 @@ jobs:
         run: python3 scripts/verify-zip.py dist/workbuddy_ksu-${VERSION}.zip
         env:
           VERSION: ${{ steps.meta.outputs.version }}
+
+      - name: Cache Rust cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup
+            ~/.cargo/bin
+            ~/.cargo/registry
+            ~/.cargo/git
+            ci/verify-zip-rs/target
+          key: rust-${{ runner.os }}-${{ hashFiles('ci/verify-zip-rs/Cargo.toml') }}
+          restore-keys: |
+            rust-
 
       - name: Install Rust for ksud-compatible zip extraction check
         uses: dtolnay/rust-toolchain@stable
