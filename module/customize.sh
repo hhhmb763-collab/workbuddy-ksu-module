@@ -25,19 +25,33 @@ rm -f "$MODPATH/rootfs.tar.gz"
 rm -rf "$MODPATH/rootfs/app"
 
 ui_print "- 设置脚本权限…"
-chmod 755 "$MODPATH/bin/proot" "$MODPATH/bin/wbctl" \
+# KernelSU installer resets module files to 0644; restore every executable
+# explicitly, including payload binaries/scripts and the proot loader.
+chmod 755 "$MODPATH/bin/proot" "$MODPATH/bin/wbctl" "$MODPATH/libexec/proot/loader" \
   "$MODPATH/service.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" \
-  "$MODPATH/emulated-soft-reboot.sh" 2>/dev/null
+  "$MODPATH/emulated-soft-reboot.sh" "$MODPATH/hotinstall.sh" 2>/dev/null
 chmod 755 "$MODPATH"/payload/run/*.sh 2>/dev/null
+chmod 755 "$MODPATH"/payload/upstream/wb2api "$MODPATH"/payload/upstream/signin_bin \
+  "$MODPATH"/payload/upstream/login "$MODPATH"/payload/upstream/credit \
+  "$MODPATH"/payload/upstream/trial_bin "$MODPATH"/payload/upstream/activity_bin \
+  "$MODPATH"/payload/upstream/*.sh 2>/dev/null
+chmod 755 "$MODPATH"/payload/upstream/scripts/*.py 2>/dev/null
 
-if [ -x "$MODPATH/bin/proot" ]; then
-  set_perm "$MODPATH/bin/proot" 0 0 0755
-fi
+set_perm "$MODPATH/bin/proot" 0 0 0755
+set_perm "$MODPATH/libexec/proot/loader" 0 0 0755
 set_perm "$MODPATH/bin/wbctl" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/emulated-soft-reboot.sh" 0 0 0755
+set_perm "$MODPATH/hotinstall.sh" 0 0 0755
+for f in "$MODPATH"/payload/upstream/wb2api "$MODPATH"/payload/upstream/signin_bin \
+         "$MODPATH"/payload/upstream/login "$MODPATH"/payload/upstream/credit \
+         "$MODPATH"/payload/upstream/trial_bin "$MODPATH"/payload/upstream/activity_bin \
+         "$MODPATH"/payload/upstream/*.sh "$MODPATH"/payload/run/*.sh \
+         "$MODPATH"/payload/upstream/scripts/*.py; do
+  [ -f "$f" ] && set_perm "$f" 0 0 0755
+done
 
 if [ -d "$MODPATH/rootfs/etc" ]; then
   [ -f "$MODPATH/rootfs/etc/resolv.conf" ] || : > "$MODPATH/rootfs/etc/resolv.conf"
@@ -49,7 +63,14 @@ if ! WB_MODDIR="$MODPATH" sh "$MODPATH/bin/wbctl" init; then
   abort "数据目录初始化失败"
 fi
 
-ui_print "- 安装完成"
+# Request KernelSU hot install: the installer swaps this module directory in
+# and then runs hotinstall.sh (below) in the background-safe way. No reboot is
+# needed for the files/services changes; only system mount changes (none here)
+# would require a reboot.
+export MODULE_HOT_INSTALL_REQUEST=true
+export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
+
+ui_print "- 安装完成（热安装：服务将由 hotinstall.sh 在后台热重启）"
 ui_print "  数据目录：/data/adb/workbuddy"
 ui_print "  网页控制台：打开 KernelSU 管理器的模块 WebUI"
 ui_print "  认证信息仅保存在本机数据目录，不写入模块日志"

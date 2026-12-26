@@ -2,7 +2,7 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      python3 python3-pip ca-certificates tzdata sqlite3 \
+      python3 python3-pip ca-certificates tzdata sqlite3 util-linux \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 COPY requirements.txt /tmp/requirements.txt
 RUN python3 -m pip install --no-cache-dir --break-system-packages -r /tmp/requirements.txt \

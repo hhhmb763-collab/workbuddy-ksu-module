@@ -10,8 +10,16 @@ set -euo pipefail
   "${VERSION:?}" "${VERSION_CODE:?}" "${ROOTFS_TARBALL:?}" "${REPO:?}"
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OUT_DIR=${OUT_DIR:-$ROOT/dist}
-WORK=${WORK_DIR:-$(mktemp -d)}
+abspath() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$PWD/$1" ;;
+  esac
+}
+OUT_DIR=$(abspath "${OUT_DIR:-$ROOT/dist}")
+if [ -n "${WORK_DIR:-}" ]; then WORK=$(abspath "$WORK_DIR"); else WORK=$(mktemp -d); fi
+UPSTREAM_TARBALL=$(abspath "$UPSTREAM_TARBALL")
+ROOTFS_TARBALL=$(abspath "$ROOTFS_TARBALL")
 mkdir -p "$WORK" "$OUT_DIR"
 
 cleanup() { [ -n "${KEEP_WORK:-}" ] || rm -rf "$WORK"; }
@@ -60,7 +68,7 @@ cp -a "$ROOT/module/run/." "$MROOT/payload/run/"
 chmod 755 "$MROOT/payload/run"/*.sh
 
 # Manager panel: server + built static web UI. Tests and bytecode are not runtime.
-rsync -a --exclude='tests' --exclude='__pycache__' --exclude='*.pyc' \
+rsync -a --exclude='tests' --exclude='__pycache__' --exclude='*.pyc' --exclude='deploy' \
   "$SRC/server/" "$MROOT/payload/manager/server/"
 mkdir -p "$MROOT/payload/manager/web"
 cp -a "$SRC/web/out" "$MROOT/payload/manager/web/out"
@@ -70,13 +78,16 @@ for b in wb2api signin_bin login credit trial_bin activity_bin; do
   cp "$BIN_OUT/$b" "$MROOT/payload/upstream/$b"
   chmod 755 "$MROOT/payload/upstream/$b"
 done
-for f in "$SRC/upstream/"*.sh; do
-  [ -f "$f" ] && cp "$f" "$MROOT/payload/upstream/"
+for f in login.sh signin.sh credit.sh trial.sh; do
+  [ -f "$SRC/upstream/$f" ] && cp "$SRC/upstream/$f" "$MROOT/payload/upstream/"
 done
 for f in config.example.json .upstream-id UPSTREAM-SRC.txt LICENSE README.md; do
   [ -f "$SRC/upstream/$f" ] && cp "$SRC/upstream/$f" "$MROOT/payload/upstream/"
 done
-cp -a "$SRC/upstream/scripts" "$MROOT/payload/upstream/scripts"
+mkdir -p "$MROOT/payload/upstream/scripts"
+for f in global_region.py task_common.py task_runner.py school_open_day_2026.py; do
+  [ -f "$SRC/upstream/scripts/$f" ] && cp "$SRC/upstream/scripts/$f" "$MROOT/payload/upstream/scripts/"
+done
 
 # Default upstream config: paths point into the persistent /data mount; the API
 # key placeholder is replaced with a random key on first boot by wbctl.
@@ -99,19 +110,31 @@ sed -e "s|@VERSION@|$VERSION|g" -e "s|@VERSION_CODE@|$VERSION_CODE|g" -e "s|@REP
   "$ROOT/module/module.prop.in" > "$MROOT/module.prop"
 
 chmod 644 "$MROOT/module.prop"
-find "$MROOT/rootfs.tar.gz" "$MROOT/bin" "$MROOT/lib" -maxdepth 1 -type f -exec chmod 755 {} + 2>/dev/null || true
+if [ -d "$ROOT/licenses" ]; then mkdir -p "$MROOT/licenses" && cp -a "$ROOT/licenses/." "$MROOT/licenses/"; fi
+[ -f "$ROOT/THIRD_PARTY.md" ] && cp "$ROOT/THIRD_PARTY.md" "$MROOT/"
+[ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$MROOT/LICENSE"
+find "$MROOT/rootfs.tar.gz" "$MROOT/bin" "$MROOT/lib" "$MROOT/libexec" -type f -exec chmod 755 {} + 2>/dev/null || true
+chmod 755 "$MROOT"/payload/run/*.sh \
+  "$MROOT"/payload/upstream/wb2api "$MROOT"/payload/upstream/signin_bin \
+  "$MROOT"/payload/upstream/login "$MROOT"/payload/upstream/credit \
+  "$MROOT"/payload/upstream/trial_bin "$MROOT"/payload/upstream/activity_bin \
+  "$MROOT"/payload/upstream/*.sh "$MROOT"/payload/upstream/scripts/*.py 2>/dev/null || true
+chmod 755 "$MROOT"/service.sh "$MROOT"/action.sh "$MROOT"/uninstall.sh \
+  "$MROOT"/emulated-soft-reboot.sh "$MROOT"/hotinstall.sh "$MROOT"/customize.sh 2>/dev/null || true
 
 ZIP="workbuddy_ksu-${VERSION}.zip"
 rm -f "$OUT_DIR/$ZIP"
 ( cd "$MROOT" && zip -qr9 "$OUT_DIR/$ZIP" . )
 echo "[build] wrote $OUT_DIR/$ZIP ($(du -h "$OUT_DIR/$ZIP" | awk '{print $1}'))"
 
+ZIP_SHA256=$(sha256sum "$OUT_DIR/$ZIP" | awk '{print $1}')
 cat > "$OUT_DIR/module-meta.json" <<EOF
 {
   "version": "$VERSION",
   "versionCode": $VERSION_CODE,
   "upstream": "$UPSTREAM_TAG",
   "upstream_sha256": "$UPSTREAM_SHA256",
-  "zip": "$ZIP"
+  "zip": "$ZIP",
+  "zip_sha256": "$ZIP_SHA256"
 }
 EOF

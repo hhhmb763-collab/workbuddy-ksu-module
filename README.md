@@ -5,7 +5,7 @@
 - 仓库：<https://github.com/hhhmb763-collab/workbuddy-ksu-module>
 - 模块 id：`workbuddy_ksu`
 - 显示名称：`WorkBuddy 面板与网关`
-- 模块版本格式：`v<上游版本>-r<修订号>`，例如 `v2.12.12-r1`
+- 模块版本：`v<主>.<次>.<修订>`，从 `v0.0.1` 开始；每次上游更新自动将最后一位 +1（例如 `v0.0.1` → `v0.0.2`），上游版本单独记录在 `upstream.json`
 - 仅支持 **arm64** 设备（KernelSU 官方 Manager 中安装，不通过 Recovery）
 - 数据目录：`/data/adb/workbuddy`（升级/重装模块不会覆盖）
 - 更新清单：`update.json`（同时作为每个 Release 的资产发布；`module.prop` 的 `updateJson` 指向 `releases/latest/download/update.json`）
@@ -19,7 +19,8 @@
 | 主程序 | `payload/upstream/wb2api` 等 | workbuddy2api 及其签到/登录等辅助二进制（构建时由 arm64 交叉编译） |
 | 面板 | `payload/manager/` | workbuddy-manager 的 `server/` 与构建好的 `web/out/` |
 | Python 运行环境 | `rootfs/` | Ubuntu 24.04 arm64 最小 rootfs + Python 3.12 + requirements.txt |
-| 启动器 | `bin/proot` + `lib/` | Termux proot 与依赖库，负责在没有 systemd 的 Android 上运行 rootfs |
+| 启动器 | `bin/proot` + `lib/` + `libexec/proot/loader` | Termux proot、loader 与依赖库，负责在没有 systemd 的 Android 上运行 rootfs（`wbctl` 导出 `PROOT_LOADER`） |
+| 热安装 | `hotinstall.sh` + `customize.sh` | 通过 KernelSU Hot Install 请求，安装/更新后后台热重启服务 |
 | 控制脚本 | `bin/wbctl` | 自启动、端口、启停、状态、日志、管理员信息 |
 | WebUI | `webroot/` | KernelSU Manager 打开的移动端控制台 |
 
@@ -34,7 +35,13 @@
 
 首次启动且「开机自动启动」开启时，模块脚本会自动拉起网关与面板。首次打开 WebUI 如果显示未运行，点击「全部启动」即可。
 
-> 也可以不重启：模块安装完成后在 kernel 的模块面板里打开 WebUI，然后手动启动服务。但 `service.sh` 只在开机时执行。
+### 热安装与热重启
+
+- 模块在 `customize.sh` 中声明 `MODULE_HOT_INSTALL_REQUEST=true` 与 `MODULE_HOT_RUN_SCRIPT=hotinstall.sh`。KernelSU 安装/更新模块并替换模块目录后，会在后台运行 `hotinstall.sh`，停止旧服务并用新文件启动新服务——**不需要重启手机**（本模块不修改 system 分区，热安装可以覆盖全部改动）。
+- `hotinstall.sh` 会立即返回、把停止/启动放到后台，输出写入 `/data/adb/workbuddy/logs/hotinstall.log`，不会卡住安装器的 30 秒上限。
+- WebUI 的「热重启」按钮等价于不重启设备、直接停止并重启网关与面板；也可以在模块动作按钮（`action.sh`）或命令行执行 `wbctl service restart all`。
+- 热安装只替换模块目录；`/data/adb/workbuddy` 下的配置、账号、密钥保持不变。
+- KernelSU Manager 在模块更新后可能仍显示重启提示或需要刷新页面才出现新的 WebUI 入口，这是管理器界面行为；服务本身已按热安装流程重启。
 
 ### 依赖
 
@@ -80,7 +87,7 @@
 - **运行状态**：每 15 秒刷新，显示网关/面板的 PID、端口、是否在监听。状态来自 `wbctl status`。
 - **启动 / 停止 / 重启**：每个服务单独操作，也可「全部启动/全部停止」。
 - **打开面板**：用 Android `am start` 在系统浏览器打开 `http://127.0.0.1:<面板端口>/`；页面同时显示可复制的地址。
-- **日志**：「网关」显示 `wbapi.log`（stderr），「面板」显示 `manager.log`，展示最近 150 行，支持刷新与仅清空显示。
+- **日志**：「网关」显示 `wb2api.log`（stderr），「面板」显示 `manager.log`，展示最近 150 行，支持刷新与仅清空显示。
 - **版本与更新**：显示当前模块版本，点击「检查更新」请求 GitHub API 获取最新 Release 并比较 `versionCode`，给出提示和 Release 链接。实际安装更新在 KernelSU Manager 中进行。
 - **管理员账号**支持显示/隐藏，不写入任何日志。
 
@@ -110,6 +117,8 @@
 - 所有含凭据的文件都在 `0700` 目录、`0600` 文件权限下创建（`umask 077`）。
 - WebUI 不会把密码/密钥写入日志；`module.log` 只记录启停与错误。Rootfs 的 `/etc/resolv.conf`、`/etc/hosts` 由 proot 在启动时绑定，不包含设备私密信息。
 - 管理员仍建议首次登录后在面板「设置 → 管理用户」修改密码；面板自带接口密钥管理。
+- 面板自带的「一键更新 / 系统更新」在模块形态下已禁用：组装时排除了 `server/deploy/update.py`，请只通过 KernelSU Manager 更新模块，避免面板改写模块内代码。面板里对应的更新入口会提示不可用。
+- 模块没有常驻看门狗：若系统后台策略杀掉网关/面板进程，不会自动拉起；请在 WebUI 点「全部启动」，或让系统允许 KernelSU 后台运行。日志超过 5 MB 会在下次启动时截断保留尾部 1 MB。
 
 ### 升级时端口是否保留
 
@@ -126,7 +135,7 @@
   2. 用 Go 1.22.5 交叉编译 arm64 的 `wb2api/signin_bin/login/credit/trial_bin/activity_bin`；
   3. 用 QEMU + buildx 在 amd64 runner 上构建 arm64 Ubuntu rootfs（`ci/rootfs.Dockerfile`，自动 `pip install -r server/requirements.txt`），导出 `rootfs.tar.gz`；
   4. 组装模块：`server/`、`web/out/`、上游二进制与脚本、WebUI、`module.prop`、`update.json`；
-  5. 创建或更新 Release（`v<上游>-r<修订>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`；
+  5. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
   6. 把本次的 `update.json` 提交回 `main`，供 `releases/latest/download/update.json` 和仓库内文件保持一致。
 
 模块的 `module.prop` 写入：
@@ -147,13 +156,13 @@ KernelSU Manager 读取该地址，在模块页面提示更新；下载 zip 后�
 - 实际执行脚本：[`scripts/monitor-upstream.sh`](scripts/monitor-upstream.sh)
 - 脚本流程：
   1. 查询 `ithtelab/workbuddy-manager` 的最新 Release（上游面板与主程序随同一个包发布；脚本同时校验包内 `upstream/` 源码与 `server/requirements.txt` 是否存在）；
-  2. 若 tag 比 `upstream.json` 新：下载 tarball、校验 Release 说明里的 sha256、检查 `server/main.py`、`web/out/index.html`、`upstream/go.mod`、`upstream/cmd/server/main.go`、`server/requirements.txt`，更新 `upstream.json`（含 `upstream_id`）并设置 `revision=1`；
-  3. 计算模块版本与 `versionCode`，写入 `version.json`，提交并推送 `main`；
+  2. 若 tag 比 `upstream.json` 新：下载 tarball、校验 Release 说明里的 sha256、检查 `server/main.py`、`web/out/index.html`、`upstream/go.mod`、`upstream/cmd/server/main.go`、`server/requirements.txt`，更新 `upstream.json`（含 `upstream_id`）；
+  3. 把模块版本最后一位 +1 并计算 `versionCode`，写入 `version.json`，提交并推送 `main`；
   4. 调用 `gh workflow run release.yml --ref main` 触发同一条云端构建流水线；
   5. 等待 Release 工作流完成，并确认 `gh release view <version>` 已发布；
   6. 全程输出日志到 stdout 与 `monitor-upstream.log`；失败时打印失败原因（命令、退出码、工作流行 URL）并以非 0 退出，Actions 运行标记为失败。日志作为 artifact 上传。
-- 没有新版本时脚本正常退出，不产生任何提交或发布。
-- 手动强制发一次修订（上游未变也 +1 revision）：`workflow_dispatch` 勾选 `force_revision`，或本地执行：
+- 没有新版本时，脚本还会检查 `version.json` 对应的 Release 是否存在、`update.json` 是否已同步；缺失会重新触发 release 工作流补齐（发布失败或合并后首次运行不会卡死）。
+- 手动强制发一次模块版本（上游未变也把模块版本最后一位 +1）：`workflow_dispatch` 勾选 `force_revision`，或本地执行：
 
 ```bash
 FORCE_REVISION=1 GH_TOKEN=*** scripts/monitor-upstream.sh
@@ -178,7 +187,7 @@ FORCE_REVISION=1 GH_TOKEN=*** scripts/monitor-upstream.sh
 | `--dry-run` | 只检查与校验，不改文件、不推送、不发布 |
 | `--prepare-only` | 本地更新 `upstream.json`/`version.json`，不提交不触发 |
 | `--no-wait` | 触发云端构建后直接返回（不等 Release） |
-| `--force-revision` | 上游未更新也把 revision +1 发布 |
+| `--force-revision` | 上游未更新也把模块版本最后一位 +1 发布 |
 
 ## 七、排障
 
@@ -196,7 +205,7 @@ FORCE_REVISION=1 GH_TOKEN=*** scripts/monitor-upstream.sh
 
 - 模块控制日志：`/data/adb/workbuddy/logs/module.log`
 - 面板：`/data/adb/workbuddy/logs/manager.log`
-- 网关：`/data/adb/workbuddy/logs/wbapi.log`、`wb2api-chat.log`
+- 网关：`/data/adb/workbuddy/logs/wb2api.log`、`wb2api-chat.log`
 
 ## 八、本地验证与开发
 

@@ -14,6 +14,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -128,9 +129,27 @@ jobs:
         run: |
           set -euo pipefail
           ZIP="dist/workbuddy_ksu-${VERSION}.zip"
-          ASSETS=("$ZIP" dist/update.json dist/changelog.txt dist/module-meta.json)
+          ( cd dist && sha256sum "workbuddy_ksu-${VERSION}.zip" update.json changelog.txt module-meta.json > SHA256SUMS )
+          ASSETS=("$ZIP" dist/update.json dist/changelog.txt dist/module-meta.json dist/SHA256SUMS)
           if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$VERSION" "${ASSETS[@]}" --repo "$REPO" --clobber
+            # A published zip is immutable. Only fill in assets that are missing,
+            # and refuse to continue if GitHub's recorded digest differs.
+            RELEASE_JSON=$(gh api "repos/$REPO/releases/tags/$VERSION")
+            existing_digest=$(jq -r --arg name "workbuddy_ksu-${VERSION}.zip" \
+              '.assets[]? | select(.name == $name) | .digest // empty' <<<"$RELEASE_JSON" | head -n 1)
+            local_sha=$(sha256sum "$ZIP" | awk '{print $1}')
+            if [ -n "$existing_digest" ] && [ "$existing_digest" != "sha256:$local_sha" ]; then
+              echo "release $VERSION already contains a different zip (digest $existing_digest); bump the revision instead of overwriting" >&2
+              exit 1
+            fi
+            for asset in "${ASSETS[@]}"; do
+              name=$(basename "$asset")
+              if jq -e --arg name "$name" '.assets[]? | select(.name == $name)' <<<"$RELEASE_JSON" >/dev/null; then
+                echo "asset already published, keeping: $name"
+              else
+                gh release upload "$VERSION" "$asset" --repo "$REPO"
+              fi
+            done
           else
             gh release create "$VERSION" "${ASSETS[@]}" --repo "$REPO" \
               --title "WorkBuddy KSU ${VERSION}" \
@@ -152,6 +171,11 @@ jobs:
             echo "update.json already current"
           else
             git commit -m "chore: update update.json for ${VERSION}"
+            git fetch origin main
+            if ! git rebase origin/main; then
+              echo "::error::release $VERSION was published but update.json could not be synced (rebase conflict). Re-run the monitor or release workflow to retry sync." >&2
+              exit 1
+            fi
             git push origin HEAD:main
             echo "pushed update.json for ${VERSION}"
           fi

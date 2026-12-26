@@ -1,6 +1,6 @@
 # 本地验证记录
 
-验证环境：Linux aarch64（proot 内的 Ubuntu 24.04，root）。由于真实 KernelSU 需要 arm64 真机，本记录用真实 Ubuntu arm64 rootfs + 真实 Python/Go 进程验证控制逻辑，用 jsdom 模拟 KernelSU WebView 的 `ksu.exec` 验证 WebUI。
+验证环境：Linux aarch64（proot 内的 Ubuntu 24.04，root）。由于真实 KernelSU 需要 arm64 真机，本记录用真实 Ubuntu arm64 rootfs + 真实 Python/Go 进程验证控制逻辑，用 jsdom 注入 mock `ksu.exec` 验证 WebUI。
 
 ## 1. 脚本与构建
 
@@ -10,7 +10,7 @@
 | `bash -n scripts/build-module.sh` / `monitor-upstream.sh` | 通过 |
 | `node --check module/webroot/app.js` | 通过 |
 | Go 1.22.5 交叉编译（arm64）6 个二进制 | 通过，`wb2api` 为 ARM aarch64 静态 ELF |
-| 本地组装模块 zip（v2.12.11-r1） | 通过，约 85 MB |
+| 本地组装模块 zip（早期 v2.12.x 测试版本；当前版本方案为 v0.0.1） | 通过，约 85 MB |
 | zip 结构（module.prop、rootfs.tar.gz、webroot、payload、proot） | 通过 |
 | `defaults/upstream-config.json` 路径与占位符 | 通过 |
 | 上游包 sha256 校验 | 通过（与 Release 正文一致） |
@@ -31,11 +31,11 @@
 
 ## 3. WebUI（jsdom + 真实 wbctl）
 
-把 `module/webroot/index.html` + `app.js` 加载进 jsdom，`window.__WB_TEST_EXEC` 将页面发出的 `sh .../wbctl <args>` 命令转给上面的真实 wbctl：
+把 `module/webroot/index.html` + `app.js` 加载进 jsdom，用 mock 的 `ksu.exec` 将页面发出的 `sh .../wbctl <args>` 命令转给上面的真实 wbctl：
 
 | 操作 | 结果 |
 |---|---|
-| 初始状态渲染 | 网关/面板「端口 + PID」、绿灯、版本 v2.12.12-r1（测试用 module.prop） |
+| 初始状态渲染 | 网关/面板「端口 + PID」、绿灯、版本 v0.0.1（测试用 module.prop） |
 | 自启动开关 | 关闭→`settings.env AUTOSTART=0`；开启→`AUTOSTART=1` |
 | 管理员账号 | 点击「显示」→用户名 admin、密码 32 位；点击「隐藏」→回到圆点、DOM 中清除文本 |
 | 保存端口 | 输入 19863/19864 → 设置保存、`config.json listen` 更新、新端口 manager HTTP 200 |
@@ -43,6 +43,19 @@
 | 服务操作 | 在 UI 点「停止」→面板未监听；点「启动」→重新监听且 HTTP 200 |
 
 > jsdom 只模拟 DOM 与 WebView 桥，不模拟真实 WebView 的视觉与 `ksu.exec` 原生实现；真实设备上请在 KernelSU Manager 打开 WebUI 复核外观。
+
+## 3.1 评审问题修复后复测
+
+针对 PR #1 审查报告（B1-B6、M1-M3、M5-M7、M9 等）做的修复已在本地静态/冒烟范围复测：
+
+- `build-module.sh` 使用相对 `WORK_DIR=../tmp/...`、`OUT_DIR=../tmp/...` 重新组装成功（B1）；
+- zip 中确认存在 `libexec/proot/loader`、`licenses/`、`THIRD_PARTY.md`，且不含 `payload/manager/server/deploy/update.py` 与上游开发脚本（B2/B5）；
+- `customize.sh` 对 payload 二进制、`*.sh`、`*.py`、loader 设置 0755 并 `set_perm`（B2/B3）；
+- 真实 chroot 回归：新 PID 身份校验能拒绝无关 PID 并清理残留 pidfile；面板脚本与宿主 `wbctl` 共用 `/data/run/wb2api.pid`（B4/M1）；服务启停、端口设置、管理员密码显示数据源仍正常；
+- `monitor-upstream.sh --dry-run` 验证「无 release 时重试发布」与「强制 patch+1」两条路径；版本号方案改为 `v0.0.1` 起、`versionCode` 从 1 开始（B6/M5）；
+- 日志轮转、端口前导零拒绝、WebUI 去掉测试后门、命令超时 300s、软重启快速停止、`service.sh` 等待 `sys.boot_completed` 等已合入。
+
+未在本次修复后重新执行完整云端构建（用户要求只提交 PR、无需构建）；CI 的 zip 清单/权限校验步骤已补充，最终应在合并前跑一次完整 CI。
 
 ## 4. 云端与上游监控
 
@@ -56,4 +69,4 @@
 - 需要 arm64 设备；未在 x86_64 或 arm 32 位设备上测试。
 - 真实 KernelSU 设备的刷入、热重启与 WebView 视觉未在开发环境内实测。
 - Android 的 DNS 提取依赖 `getprop`/`dumpsys connectivity`，若被系统限制则回退到 `223.5.5.5 / 119.29.29.29 / 8.8.8.8`。
-- 面板自身的「一键更新」在模块形态下不可用（无 systemd / 不操作 docker）；请通过 KernelSU Manager 更新模块。
+- 面板自身的「一键更新 / 系统更新」在构建时排除了 `server/deploy/update.py`，入口会提示不可用；请通过 KernelSU Manager 更新模块。

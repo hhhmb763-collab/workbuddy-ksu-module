@@ -15,17 +15,15 @@ jobs:
       - name: Syntax and metadata checks
         run: |
           set -euo pipefail
-          sh -n module/bin/wbctl
-          sh -n module/run/start-wb2api.sh
-          sh -n module/run/stop-wb2api.sh
+          for f in $(find module -name '*.sh' -o -path 'module/bin/wbctl'); do sh -n "$f"; done
           bash -n scripts/build-module.sh
           bash -n scripts/monitor-upstream.sh
           node --check module/webroot/app.js
           python3 - <<'PY'
-          import json, yaml
+          import json, yaml, glob
           for f in ('upstream.json', 'version.json', 'update.json'):
               json.load(open(f, encoding='utf-8'))
-          for f in ('.github/workflows/release.yml', '.github/workflows/monitor-upstream.yml'):
+          for f in glob.glob('.github/workflows/*.yml'):
               yaml.safe_load(open(f, encoding='utf-8'))
           print('metadata, YAML and JSON parse OK')
           PY
@@ -33,6 +31,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     needs: static-checks
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Read pinned metadata
@@ -85,6 +84,45 @@ jobs:
           WORK_DIR: work/build
           OUT_DIR: dist
         run: bash scripts/build-module.sh
+      - name: Verify module package manifest and permissions
+        run: |
+          set -euo pipefail
+          ZIP=$(ls dist/workbuddy_ksu-*.zip)
+          python3 - "$ZIP" <<'PY'
+          import sys, zipfile, json
+          z = zipfile.ZipFile(sys.argv[1])
+          names = set(z.namelist())
+          required = {
+              'module.prop', 'customize.sh', 'service.sh', 'action.sh', 'uninstall.sh',
+              'emulated-soft-reboot.sh', 'hotinstall.sh', 'rootfs.tar.gz', 'bin/proot', 'libexec/proot/loader',
+              'lib/libtalloc.so.2', 'lib/libandroid-shmem.so',
+              'webroot/index.html', 'webroot/app.js', 'webroot/style.css',
+              'defaults/upstream-config.json', 'payload/run/start-wb2api.sh',
+              'payload/run/stop-wb2api.sh', 'payload/manager/server/main.py',
+              'payload/manager/web/out/index.html', 'payload/upstream/wb2api',
+              'THIRD_PARTY.md', 'licenses/GPL-2.0.txt', 'licenses/LGPL-3.0.txt',
+          }
+          missing = sorted(required - names)
+          assert not missing, f'module zip missing files: {missing}'
+          assert 'payload/manager/server/deploy/update.py' not in names, 'panel self-update must be excluded'
+          exec_names = [
+              'bin/proot', 'bin/wbctl', 'libexec/proot/loader', 'service.sh', 'action.sh',
+              'uninstall.sh', 'emulated-soft-reboot.sh', 'hotinstall.sh', 'payload/run/start-wb2api.sh',
+              'payload/run/stop-wb2api.sh', 'payload/upstream/wb2api', 'payload/upstream/login',
+              'payload/upstream/signin_bin', 'payload/upstream/credit',
+              'payload/upstream/trial_bin', 'payload/upstream/activity_bin',
+          ]
+          for n in exec_names:
+              mode = (z.getinfo(n).external_attr >> 16) & 0o777
+              assert mode & 0o111, f'{n} is not executable in zip (mode {oct(mode)})'
+          prop = dict(line.split('=', 1) for line in z.read('module.prop').decode().splitlines() if '=' in line)
+          assert 'updateJson=' in z.read('module.prop').decode(), 'module.prop missing updateJson'
+          cfg = json.loads(z.read('defaults/upstream-config.json'))
+          assert cfg.get('admin', {}).get('enabled') is True, 'default admin.enabled not true'
+          print('zip manifest OK:', len(names), 'entries,', len(exec_names), 'executables')
+          PY
+          unzip -l "$ZIP" | head -40
+
       - name: Upload built module artifact
         uses: actions/upload-artifact@v4
         with:

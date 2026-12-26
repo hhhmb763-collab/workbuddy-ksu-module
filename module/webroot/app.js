@@ -15,7 +15,6 @@
   function $(id) { return document.getElementById(id); }
 
   function hasBridge() {
-    if (typeof window.__WB_TEST_EXEC === 'function') return true;
     return typeof ksu !== 'undefined' && ksu && typeof ksu.exec === 'function';
   }
 
@@ -28,11 +27,6 @@
   }
 
   function rawExec(command) {
-    if (typeof window.__WB_TEST_EXEC === 'function') {
-      return Promise.resolve(window.__WB_TEST_EXEC(command)).then(function (r) {
-        return { errno: Number(r && r.errno) || 0, stdout: String(r && r.stdout || ''), stderr: String(r && r.stderr || '') };
-      });
-    }
     return new Promise(function (resolve, reject) {
       if (typeof ksu === 'undefined' || !ksu || typeof ksu.exec !== 'function') {
         reject(new Error('请在 KernelSU 管理器的模块 WebUI 中打开'));
@@ -45,7 +39,7 @@
         done = true;
         try { delete window[name]; } catch (e) {}
         reject(new Error('命令超时'));
-      }, 120000);
+      }, 300000);
       window[name] = function (errno, stdout, stderr) {
         if (done) return;
         done = true;
@@ -257,9 +251,10 @@
   }
 
   function parseVersionCode(tag) {
-    var m = /^v?(\d+)\.(\d+)\.(\d+)(?:-r(\d+))?$/.exec(String(tag || ''));
+    var m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(tag || ''));
     if (!m) return 0;
-    return Number(m[1]) * 1000000 + Number(m[2]) * 10000 + Number(m[3]) * 100 + Number(m[4] || 1);
+    if (Number(m[2]) >= 1000 || Number(m[3]) >= 1000) return 0;
+    return Number(m[1]) * 1000000 + Number(m[2]) * 1000 + Number(m[3]);
   }
 
   function checkUpdate() {
@@ -309,12 +304,15 @@
       });
     });
     $('btn-start-all').addEventListener('click', function () { doService('start', 'all'); });
+    $('btn-hot-restart').addEventListener('click', function () { doService('restart', 'all'); });
     $('btn-stop-all').addEventListener('click', function () { doService('stop', 'all'); });
     $('btn-open-panel').addEventListener('click', openPanel);
 
     $('autostart').addEventListener('change', function () {
       var input = $('autostart');
       var want = input.checked;
+      if (busy) { input.checked = !want; return; }
+      busy = true;
       input.disabled = true;
       wbctl('set-autostart ' + (want ? 'on' : 'off')).then(function () {
         toast(want ? '已开启开机自启动' : '已关闭开机自启动');
@@ -322,6 +320,7 @@
         input.checked = !want;
         toast('保存失败：' + e.message, true);
       }).then(function () {
+        busy = false;
         input.disabled = false;
         refreshStatus();
       });
