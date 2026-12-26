@@ -123,6 +123,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           VERSION_CODE: ${{ steps.meta.outputs.code }}
           UPSTREAM_TAG: ${{ steps.meta.outputs.tag }}
+          UPSTREAM_SHA256: ${{ steps.meta.outputs.sha }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -141,21 +142,19 @@ jobs:
               "zipUrl": f"{base}/{zip_name}",
               "changelog": f"{base}/changelog.txt",
           }
-          import os
-          if not os.path.exists('dist/update.json'):
-              with open('dist/update.json', 'w', encoding='utf-8') as fh:
-                  json.dump(data, fh, ensure_ascii=False, indent=2)
-                  fh.write('\n')
+          with open('dist/update.json', 'w', encoding='utf-8') as fh:
+              json.dump(data, fh, ensure_ascii=False, indent=2)
+              fh.write('\n')
           PY
-          if [ ! -f dist/module-meta.json ]; then
-            zip_sha=$(sha256sum "dist/$ZIP" | awk '{print $1}')
-            python3 - "$VERSION" "$VERSION_CODE" "$UPSTREAM_TAG" "$zip_sha" "$ZIP" <<'PY'
+          zip_sha=$(sha256sum "dist/$ZIP" | awk '{print $1}')
+          python3 - "$VERSION" "$VERSION_CODE" "$UPSTREAM_TAG" "$UPSTREAM_SHA256" "$zip_sha" "$ZIP" <<'PY'
           import json, sys
-          version, code, upstream, sha, zip_name = sys.argv[1:6]
+          version, code, upstream, upstream_sha, sha, zip_name = sys.argv[1:7]
           data = {
               "version": version,
               "versionCode": int(code),
               "upstream": upstream,
+              "upstream_sha256": upstream_sha,
               "zip": zip_name,
               "zip_sha256": sha,
           }
@@ -163,18 +162,15 @@ jobs:
               json.dump(data, fh, ensure_ascii=False, indent=2)
               fh.write('\n')
           PY
-          fi
-          if [ ! -f dist/changelog.txt ]; then
-            {
-              echo "WorkBuddy 面板与网关（KernelSU 模块）${VERSION}"
-              echo
-              echo "上游: ithtelab/workbuddy-manager ${UPSTREAM_TAG}"
-              echo "Release: https://github.com/ithtelab/workbuddy-manager/releases/tag/${UPSTREAM_TAG}"
-              echo "说明: https://github.com/${REPO}#readme"
-              echo
-              echo "数据目录 /data/adb/workbuddy 在模块更新时保留。"
-            } > dist/changelog.txt
-          fi
+          {
+            echo "WorkBuddy 面板与网关（KernelSU 模块）${VERSION}"
+            echo
+            echo "上游: ithtelab/workbuddy-manager ${UPSTREAM_TAG}"
+            echo "Release: https://github.com/ithtelab/workbuddy-manager/releases/tag/${UPSTREAM_TAG}"
+            echo "说明: https://github.com/${REPO}#readme"
+            echo
+            echo "数据目录 /data/adb/workbuddy 在模块更新时保留。"
+          } > dist/changelog.txt
 
       - name: Publish GitHub Release
         env:
@@ -187,8 +183,8 @@ jobs:
           ( cd dist && sha256sum "workbuddy_ksu-${VERSION}.zip" update.json changelog.txt module-meta.json > SHA256SUMS )
           ASSETS=("$ZIP" dist/update.json dist/changelog.txt dist/module-meta.json dist/SHA256SUMS)
           if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
-            # A published zip is immutable. Only fill in assets that are missing,
-            # and refuse to continue if GitHub's recorded digest differs.
+            # A published zip is immutable; metadata assets are refreshed so a
+            # partial/stale sync can recover. Refuse if the recorded zip digest differs.
             RELEASE_JSON=$(gh api "repos/$REPO/releases/tags/$VERSION")
             existing_digest=$(jq -r --arg name "workbuddy_ksu-${VERSION}.zip" \
               '.assets[]? | select(.name == $name) | .digest // empty' <<<"$RELEASE_JSON" | head -n 1)
@@ -199,10 +195,12 @@ jobs:
             fi
             for asset in "${ASSETS[@]}"; do
               name=$(basename "$asset")
-              if jq -e --arg name "$name" '.assets[]? | select(.name == $name)' <<<"$RELEASE_JSON" >/dev/null; then
-                echo "asset already published, keeping: $name"
+              if [ "$name" = "workbuddy_ksu-${VERSION}.zip" ] \
+                 && jq -e --arg name "$name" '.assets[]? | select(.name == $name)' <<<"$RELEASE_JSON" >/dev/null; then
+                echo "zip already published, keeping immutable: $name"
               else
-                gh release upload "$VERSION" "$asset" --repo "$REPO"
+                # Metadata assets are refreshed so a partial/stale sync recovers.
+                gh release upload "$VERSION" "$asset" --repo "$REPO" --clobber
               fi
             done
           else

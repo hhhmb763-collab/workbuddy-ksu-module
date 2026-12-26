@@ -69,6 +69,10 @@ release_complete() {
   return 0
 }
 
+if [ "${GITHUB_ACTIONS:-}" != "true" ] && [ "$DRY_RUN" != "1" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+  fail "local working tree is not clean; commit or stash changes before running monitor"
+fi
+
 log "start: repo=$REPO upstream=$UPSTREAM_REPO force_revision=$FORCE_REVISION"
 
 REL_JSON=$(gh api "repos/$UPSTREAM_REPO/releases/latest") || fail "cannot query latest upstream release"

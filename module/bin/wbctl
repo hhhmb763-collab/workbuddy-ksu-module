@@ -430,7 +430,7 @@ start_upstream() {
 start_manager() {
   init_dirs || return 1
   read_settings
-  start_agent >/dev/null 2>&1 || true
+  start_agent >/dev/null 2>&1 || log "WARN: 宿主控制代理启动失败，面板内启停上游可能不可用"
   write_network_files || { err "无法生成 DNS/hosts 配置"; return 1; }
   ensure_upstream_config || return 1
   prepare_admin || { err "无法生成管理员初始密码"; return 1; }

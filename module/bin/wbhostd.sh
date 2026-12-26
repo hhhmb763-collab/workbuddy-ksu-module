@@ -12,6 +12,11 @@ mkdir -p "$REQDIR" "$STATE/logs" 2>/dev/null
 i=0
 while ! mkdir "$LOCKDIR" 2>/dev/null; do
   owner=$(cat "$LOCKDIR/pid" 2>/dev/null)
+  if [ -z "$owner" ]; then
+    # The winner may have created the directory but not written its PID yet.
+    sleep 0.2
+    owner=$(cat "$LOCKDIR/pid" 2>/dev/null)
+  fi
   if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
     case "$(tr '\0' ' ' < "/proc/$owner/cmdline" 2>/dev/null)" in
       *wbhostd.sh*) exit 0 ;;
