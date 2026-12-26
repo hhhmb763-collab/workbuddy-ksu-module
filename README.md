@@ -141,6 +141,16 @@
   5. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
   6. 把本次的 `update.json` 提交回 `main`，供 `releases/latest/download/update.json` 和仓库内文件保持一致。
 
+构建缓存（CI 与 Release 共用）：
+
+- 上游 Release tarball 按 `upstream.json` 的 tag+sha256 缓存，命中后不再下载；
+- arm64 Python rootfs 按上游 sha256 + `ci/rootfs.Dockerfile` 哈希缓存为 `work/rootfs.tar.gz`，命中后跳过 Docker/QEMU 构建与 apt/pip 下载；
+- Docker buildx 层使用 GitHub Actions 缓存（`type=gha`），rootfs 需要重建时复用 apt/pip 层；
+- Go 模块与 build cache 按上游 sha256 缓存；
+- Rust 工具链、cargo registry/git 与校验程序 target 按 `Cargo.toml` 哈希缓存。
+
+缓存过期或依赖变化时会自动回退到下载/重建，不影响正确性。
+
 模块的 `module.prop` 写入：
 
 ```
