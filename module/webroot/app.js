@@ -105,6 +105,8 @@
     setInput('port-upstream', state.upstream_port);
     setInput('port-manager', state.manager_port);
 
+    var wh = $('watcher-hint');
+    if (wh) wh.textContent = '热停用监听：' + (state.watcher_running ? '运行中（停用模块→再启用即可热重启，无需重启手机）' : '未运行');
     var url = 'http://127.0.0.1:' + state.manager_port + '/';
     var link = $('panel-link');
     link.textContent = url;
@@ -241,6 +243,8 @@
 
   function openPanel() {
     if (!state) { toast('尚未获取面板地址', true); return; }
+    var wh = $('watcher-hint');
+    if (wh) wh.textContent = '热停用监听：' + (state.watcher_running ? '运行中（停用模块→再启用即可热重启，无需重启手机）' : '未运行');
     var url = 'http://127.0.0.1:' + state.manager_port + '/';
     rawExec("am start -a android.intent.action.VIEW -d '" + url + "'").then(function (res) {
       if (res.errno !== 0) throw new Error(String(res.stderr || '').trim() || 'am start 失败');

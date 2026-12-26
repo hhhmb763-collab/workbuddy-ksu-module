@@ -37,11 +37,11 @@
 
 ### 热安装与热重启
 
-- 模块在 `customize.sh` 中声明 `MODULE_HOT_INSTALL_REQUEST=true` 与 `MODULE_HOT_RUN_SCRIPT=hotinstall.sh`。KernelSU 安装/更新模块并替换模块目录后，会在后台运行 `hotinstall.sh`，停止旧服务并用新文件启动新服务——**不需要重启手机**（本模块不修改 system 分区，热安装可以覆盖全部改动）。
-- `hotinstall.sh` 会立即返回、把停止/启动放到后台，输出写入 `/data/adb/workbuddy/logs/hotinstall.log`，不会卡住安装器的 30 秒上限。
-- WebUI 的「热重启」按钮等价于不重启设备、直接停止并重启网关与面板；也可以在模块动作按钮（`action.sh`）或命令行执行 `wbctl service restart all`。
-- 热安装只替换模块目录；`/data/adb/workbuddy` 下的配置、账号、密钥保持不变。
-- KernelSU Manager 在模块更新后可能仍显示重启提示或需要刷新页面才出现新的 WebUI 入口，这是管理器界面行为；服务本身已按热安装流程重启。
+- **热安装**：模块在 `customize.sh` 中声明 `MODULE_HOT_INSTALL_REQUEST=true` 与 `MODULE_HOT_RUN_SCRIPT=hotinstall.sh`。KernelSU 安装/更新模块并替换模块目录后，会在后台运行 `hotinstall.sh`，停止旧服务并用新文件启动新服务——**不需要重启手机**（本模块不修改 system 分区，热安装可以覆盖全部改动）。`hotinstall.sh` 立即返回并把停止/启动放到后台，日志写入 `/data/adb/workbuddy/logs/hotinstall.log`，不会卡住安装器的 30 秒上限。
+- **热重启（停用模块再启用模块）**：模块会常驻一个热停用监听进程 `bin/wbwatch.sh`（启动时复制到 `/data/adb/workbuddy/bin/`，不随模块目录替换而消失）。在 KernelSU Manager 中**停用模块**会写入 `disable` 标记，`wbwatch.sh` 检测到后自动停止网关和面板；**重新启用模块**会删除该标记，`wbwatch.sh` 自动重新启动两个服务——全程无需重启手机。请在停用后等待几秒让服务停完，再启用模块。`remove` 标记会停止服务并退出监听。
+- WebUI 状态里显示「热停用监听：运行中/未运行」；WebUI 的「重启服务」按钮只等同于 `wbctl service restart all`（不涉及模块停用/启用），也可以使用模块动作按钮（`action.sh`）。
+- 热安装/热重启只替换模块目录或重启服务；`/data/adb/workbuddy` 下的配置、账号、密钥保持不变。
+- KernelSU Manager 在模块更新后可能仍显示重启提示或需要刷新页面才出现新的 WebUI 入口，这是管理器界面行为；服务本身已按热安装/热重启流程重启。
 
 ### 依赖
 
@@ -236,10 +236,12 @@ node --check module/webroot/app.js
   monitor-upstream.yml     # 定时监控上游并触发 release
 module/
   bin/wbctl                # 控制脚本
-  bin/proot, lib/          # Android arm64 proot 与依赖库
+  bin/wbwatch.sh           # 停用/启用模块的热重启监听（复制到数据目录常驻）
+  bin/proot, lib/, libexec/proot/loader  # Android arm64 proot 与依赖库
   run/                     # rootfs 内的启停脚本（由管理器调用）
   webroot/                 # 模块 WebUI（index.html / app.js / style.css）
   module.prop.in           # 版本占位模板
+  hotinstall.sh            # KernelSU 热安装钩子
   customize.sh service.sh action.sh uninstall.sh emulated-soft-reboot.sh
 ci/rootfs.Dockerfile       # arm64 Python rootfs 构建文件
 scripts/

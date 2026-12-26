@@ -53,7 +53,9 @@
 - `customize.sh` 对 payload 二进制、`*.sh`、`*.py`、loader 设置 0755 并 `set_perm`（B2/B3）；
 - 真实 chroot 回归：新 PID 身份校验能拒绝无关 PID 并清理残留 pidfile；面板脚本与宿主 `wbctl` 共用 `/data/run/wb2api.pid`（B4/M1）；服务启停、端口设置、管理员密码显示数据源仍正常；
 - `monitor-upstream.sh --dry-run` 验证「无 release 时重试发布」与「强制 patch+1」两条路径；版本号方案改为 `v0.0.1` 起、`versionCode` 从 1 开始（B6/M5）；
-- 日志轮转、端口前导零拒绝、WebUI 去掉测试后门、命令超时 300s、软重启快速停止、`service.sh` 等待 `sys.boot_completed` 等已合入。
+- 日志轮转、端口前导零拒绝、WebUI 去掉测试后门、命令超时 300s、软重启快速停止、`service.sh` 等待 `sys.boot_completed` 等已合入；
+- 新增热安装 `hotinstall.sh`（KernelSU `MODULE_HOT_INSTALL_REQUEST` / `MODULE_HOT_RUN_SCRIPT`）与模块停用/启用热重启监听 `wbwatch.sh`（`disable` 标记出现→停服务，删除→重新启动），WebUI 状态显示监听状态；
+- 本地模拟热重启实测：启动 watcher（用 `WB_MODULES_ROOT` 指向测试模块目录）→ 写入 `disable` 后 4 秒内网关/面板均停止 → 删除 `disable` 后自动重新启动两个服务并监听成功。
 
 未在本次修复后重新执行完整云端构建（用户要求只提交 PR、无需构建）；CI 的 zip 清单/权限校验步骤已补充，最终应在合并前跑一次完整 CI。
 

@@ -16,6 +16,8 @@ mkdir -p "$LOGDIR" 2>/dev/null
     *'"upstream_running":true'*|*'"manager_running":true'*) was_running=1 ;;
   esac
   auto=$(sed -n 's/^AUTOSTART=//p' /data/adb/workbuddy/settings.env 2>/dev/null | head -n 1)
+  sh "$MODDIR/bin/wbctl" watcher-stop >/dev/null 2>&1
+  sh "$MODDIR/bin/wbctl" watcher-start >/dev/null 2>&1
   sh "$MODDIR/bin/wbctl" service stop all
   if [ "$was_running" = "1" ] || [ "$auto" != "0" ]; then
     sh "$MODDIR/bin/wbctl" service start all

@@ -20,6 +20,7 @@ RUN_DIR="$DATA_HOST/run"
 MODLOG="$LOG_DIR/module.log"
 UPSTREAM_PID="$RUN_DIR/wb2api.pid"
 MANAGER_PID="$RUN_DIR/manager.pid"
+WATCHER_PID="$RUN_DIR/watcher.pid"
 LOCK_DIR="$RUN_DIR/.ctl.lock"
 PROOT_LOADER=${PROOT_LOADER:-$MODDIR/libexec/proot/loader}
 export PROOT_LOADER
@@ -213,6 +214,7 @@ pid_matches() {
   case "$_pm_name" in
     upstream) case "$_pm_cmd" in *upstream/wb2api*) return 0;; esac ;;
     manager) case "$_pm_cmd" in *uvicorn*server.main:app*) return 0;; esac ;;
+    watcher) case "$_pm_cmd" in *wbwatch.sh*) return 0;; esac ;;
   esac
   return 1
 }
@@ -474,6 +476,34 @@ stop_manager() {
   return 0
 }
 
+start_watcher() {
+  init_dirs || return 1
+  mkdir -p "$DATA_HOST/bin"
+  cp "$MODDIR/bin/wbwatch.sh" "$DATA_HOST/bin/wbwatch.sh" || { err "复制 watcher 失败"; return 1; }
+  chmod 700 "$DATA_HOST/bin/wbwatch.sh" 2>/dev/null || true
+  if service_running "$WATCHER_PID" watcher; then
+    echo "热停用监听已在运行"
+    return 0
+  fi
+  rm -f "$WATCHER_PID"
+  WB_MODULES_ROOT=${WB_MODULES_ROOT:-/data/adb} launch_detached "$WATCHER_PID" "$LOG_DIR/watcher.log" "$LOG_DIR/watcher.log" \
+    sh "$DATA_HOST/bin/wbwatch.sh"
+  i=0
+  while [ "$i" -lt 5 ]; do
+    if service_running "$WATCHER_PID" watcher; then echo "热停用监听已启动"; return 0; fi
+    sleep 1
+    i=$((i + 1))
+  done
+  err "热停用监听启动失败"
+  return 1
+}
+
+stop_watcher() {
+  stop_by_pidfile "$WATCHER_PID" watcher
+  echo "热停用监听已停止"
+  return 0
+}
+
 cmd_init() {
   init_dirs || return 1
   read_settings
@@ -500,9 +530,11 @@ cmd_status() {
   version=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -d '\r"\\')
   vcode=$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -dc '0-9')
   [ -n "$vcode" ] || vcode=0
-  printf '{"autostart":%s,"upstream_port":%s,"manager_port":%s,"upstream_running":%s,"manager_running":%s,"upstream_listening":%s,"manager_listening":%s,"upstream_pid":%s,"manager_pid":%s,"version":"%s","version_code":%s,"data_dir":"%s"}\n' \
+  w_run=false
+  service_running "$WATCHER_PID" watcher && w_run=true
+  printf '{"autostart":%s,"upstream_port":%s,"manager_port":%s,"upstream_running":%s,"manager_running":%s,"upstream_listening":%s,"manager_listening":%s,"upstream_pid":%s,"manager_pid":%s,"version":"%s","version_code":%s,"data_dir":"%s","watcher_running":%s}\n' \
     "$auto_json" "$UPSTREAM_PORT" "$MANAGER_PORT" "$up_json" "$mg_json" "$upl_json" "$mgl_json" \
-    "${up_pid:-0}" "${mg_pid:-0}" "$version" "$vcode" "$DATA_HOST"
+    "${up_pid:-0}" "${mg_pid:-0}" "$version" "$vcode" "$DATA_HOST" "$w_run"
 }
 
 cmd_set_autostart() {
@@ -624,7 +656,7 @@ main() {
   cmd=${1:-status}
   [ $# -gt 0 ] && shift
   case "$cmd" in
-    service|set-autostart|set-ports) acquire_lock || return 1 ;;
+    service|set-autostart|set-ports|watcher-start|watcher-stop) acquire_lock || return 1 ;;
   esac
   case "$cmd" in
     status) cmd_status;;
@@ -632,6 +664,8 @@ main() {
     service) cmd_service "${1:-}" "${2:-all}";;
     set-autostart) cmd_set_autostart "${1:-}";;
     set-ports) cmd_set_ports "${1:-}" "${2:-}";;
+    watcher-start) start_watcher;;
+    watcher-stop) stop_watcher;;
     admin-info) cmd_admin_info;;
     logs) cmd_logs "${1:-manager}" "${2:-100}";;
     *) err "未知命令: $cmd"; return 2;;

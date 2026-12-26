@@ -94,7 +94,7 @@ jobs:
           names = set(z.namelist())
           required = {
               'module.prop', 'customize.sh', 'service.sh', 'action.sh', 'uninstall.sh',
-              'emulated-soft-reboot.sh', 'hotinstall.sh', 'rootfs.tar.gz', 'bin/proot', 'libexec/proot/loader',
+              'emulated-soft-reboot.sh', 'hotinstall.sh', 'rootfs.tar.gz', 'bin/proot', 'bin/wbwatch.sh', 'libexec/proot/loader',
               'lib/libtalloc.so.2', 'lib/libandroid-shmem.so',
               'webroot/index.html', 'webroot/app.js', 'webroot/style.css',
               'defaults/upstream-config.json', 'payload/run/start-wb2api.sh',
@@ -106,7 +106,7 @@ jobs:
           assert not missing, f'module zip missing files: {missing}'
           assert 'payload/manager/server/deploy/update.py' not in names, 'panel self-update must be excluded'
           exec_names = [
-              'bin/proot', 'bin/wbctl', 'libexec/proot/loader', 'service.sh', 'action.sh',
+              'bin/proot', 'bin/wbctl', 'bin/wbwatch.sh', 'libexec/proot/loader', 'service.sh', 'action.sh',
               'uninstall.sh', 'emulated-soft-reboot.sh', 'hotinstall.sh', 'payload/run/start-wb2api.sh',
               'payload/run/stop-wb2api.sh', 'payload/upstream/wb2api', 'payload/upstream/login',
               'payload/upstream/signin_bin', 'payload/upstream/credit',

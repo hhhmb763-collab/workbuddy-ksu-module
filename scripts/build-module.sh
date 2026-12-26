@@ -114,6 +114,7 @@ if [ -d "$ROOT/licenses" ]; then mkdir -p "$MROOT/licenses" && cp -a "$ROOT/lice
 [ -f "$ROOT/THIRD_PARTY.md" ] && cp "$ROOT/THIRD_PARTY.md" "$MROOT/"
 [ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$MROOT/LICENSE"
 find "$MROOT/rootfs.tar.gz" "$MROOT/bin" "$MROOT/lib" "$MROOT/libexec" -type f -exec chmod 755 {} + 2>/dev/null || true
+chmod 755 "$MROOT"/bin/wbwatch.sh 2>/dev/null || true
 chmod 755 "$MROOT"/payload/run/*.sh \
   "$MROOT"/payload/upstream/wb2api "$MROOT"/payload/upstream/signin_bin \
   "$MROOT"/payload/upstream/login "$MROOT"/payload/upstream/credit \

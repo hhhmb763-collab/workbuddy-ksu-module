@@ -11,6 +11,7 @@ mkdir -p /data/adb/workbuddy/logs 2>/dev/null
   done
   sleep 5
   sh "$MODDIR/bin/wbctl" init >/dev/null 2>&1
+  sh "$MODDIR/bin/wbctl" watcher-start >/dev/null 2>&1
   auto=$(sed -n 's/^AUTOSTART=//p' /data/adb/workbuddy/settings.env 2>/dev/null | head -n 1)
   if [ "$auto" != "0" ]; then
     sh "$MODDIR/bin/wbctl" service start all
