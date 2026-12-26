@@ -1,0 +1,71 @@
+#!/system/bin/sh
+# Host-side control agent for the guest rootfs. Requests from the manager panel
+# (inside proot) are handled by the HOST wbctl, so a gateway started there lives
+# in its own proot session and is never killed when the manager proot exits.
+MODID=workbuddy_ksu
+ROOT=${WB_MODULES_ROOT:-/data/adb}
+STATE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PIDFILE="$STATE/run/agent.pid"
+LOCKDIR="$STATE/run/agent.lock"
+REQDIR="$STATE/run/agent"
+mkdir -p "$REQDIR" "$STATE/logs" 2>/dev/null
+i=0
+while ! mkdir "$LOCKDIR" 2>/dev/null; do
+  owner=$(cat "$LOCKDIR/pid" 2>/dev/null)
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    case "$(tr '\0' ' ' < "/proc/$owner/cmdline" 2>/dev/null)" in
+      *wbhostd.sh*) exit 0 ;;
+    esac
+  fi
+  stale="$LOCKDIR.stale.$$"
+  if mv "$LOCKDIR" "$stale" 2>/dev/null; then rm -rf "$stale"; fi
+  i=$((i + 1))
+  [ "$i" -ge 10 ] && exit 1
+  sleep 0.2
+done
+echo "$$" > "$LOCKDIR/pid"
+echo "$$" > "$PIDFILE"
+cleanup() {
+  [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
+  [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCKDIR"
+  rm -f "$REQDIR"/req.* "$REQDIR"/res.*.tmp 2>/dev/null
+}
+trap cleanup EXIT
+trap 'exit 143' INT TERM
+
+find_wbctl() {
+  if [ -f "$ROOT/modules/$MODID/bin/wbctl" ]; then
+    echo "$ROOT/modules/$MODID/bin/wbctl"
+  else
+    echo "$ROOT/modules_update/$MODID/bin/wbctl"
+  fi
+}
+
+while true; do
+  for req in "$REQDIR"/req.*; do
+    [ -f "$req" ] || continue
+    id=${req##*/req.}
+    action=$(tr -d '\r\n' < "$req" 2>/dev/null)
+    rm -f "$req"
+    WB=$(find_wbctl)
+    rc=1
+    if [ -f "$WB" ]; then
+      case "$action" in
+        start-upstream) out=$(sh "$WB" service start upstream 2>&1); rc=$? ;;
+        stop-upstream)  out=$(sh "$WB" service stop upstream 2>&1); rc=$? ;;
+        *) out="unknown request: $action" ;;
+      esac
+    else
+      out="wbctl not found: $WB"
+    fi
+    tmp="$REQDIR/res.$id.tmp"
+    if [ "$rc" = "0" ]; then
+      printf 'ok\n%s\n' "$out" > "$tmp"
+    else
+      printf 'fail\n%s\n' "$out" > "$tmp"
+    fi
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv "$tmp" "$REQDIR/res.$id"
+  done
+  sleep 1
+done

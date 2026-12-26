@@ -1,0 +1,239 @@
+name: Build and release module
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Read pinned metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          test -f upstream.json && test -f version.json
+          echo "version=$(jq -r .version version.json)" >> "$GITHUB_OUTPUT"
+          echo "code=$(jq -r .versionCode version.json)" >> "$GITHUB_OUTPUT"
+          echo "tag=$(jq -r .tag upstream.json)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(jq -r .sha256 upstream.json)" >> "$GITHUB_OUTPUT"
+          echo "asset=$(jq -r .asset upstream.json)" >> "$GITHUB_OUTPUT"
+          echo "url=$(jq -r .url upstream.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Check existing release (skip rebuild when zip already exists)
+        id: release-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          zip="workbuddy_ksu-${VERSION}.zip"
+          skip=false
+          if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
+            rel=$(gh api "repos/$REPO/releases/tags/$VERSION")
+            if jq -e --arg n "$zip" '.assets[]? | select(.name == $n)' <<<"$rel" >/dev/null; then
+              skip=true
+              # Keep existing immutable assets; only missing ones are rebuilt/uploaded.
+              gh release download "$VERSION" --repo "$REPO" --dir dist --clobber
+              test -f "dist/$zip"
+            fi
+          fi
+          echo "skip_build=$skip" >> "$GITHUB_OUTPUT"
+          echo "existing release zip present: $skip"
+
+      - name: Download and verify upstream release
+        if: steps.release-check.outputs.skip_build != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          curl -fsSL "${{ steps.meta.outputs.url }}" -o work/upstream.tar.gz
+          echo "${{ steps.meta.outputs.sha }}  work/upstream.tar.gz" | sha256sum -c -
+          tar -xzf work/upstream.tar.gz -C work
+          SRC="work/workbuddy-manager-${{ steps.meta.outputs.tag }}"
+          test -f "$SRC/server/main.py"
+          test -f "$SRC/web/out/index.html"
+          test -f "$SRC/upstream/go.mod"
+          echo "$SRC" > work/upstream-root.txt
+
+      - name: Set up Go for arm64 cross build
+        if: steps.release-check.outputs.skip_build != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.5'
+          cache: false
+
+      - name: Set up QEMU and Buildx
+        if: steps.release-check.outputs.skip_build != 'true'
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        if: steps.release-check.outputs.skip_build != 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build arm64 Python rootfs
+        if: steps.release-check.outputs.skip_build != 'true'
+        run: |
+          set -euo pipefail
+          SRC="work/workbuddy-manager-${{ steps.meta.outputs.tag }}"
+          mkdir -p ci/rootfs-context
+          cp "$SRC/server/requirements.txt" ci/rootfs-context/requirements.txt
+          docker buildx build --platform linux/arm64 --load \
+            -f ci/rootfs.Dockerfile -t wb-rootfs:ci ci/rootfs-context
+          cid=$(docker create --platform linux/arm64 wb-rootfs:ci)
+          docker export "$cid" | gzip -6 > work/rootfs.tar.gz
+          docker rm "$cid" >/dev/null
+          ls -lh work/rootfs.tar.gz
+
+      - name: Assemble KernelSU module zip
+        if: steps.release-check.outputs.skip_build != 'true'
+        env:
+          UPSTREAM_TARBALL: work/upstream.tar.gz
+          UPSTREAM_SHA256: ${{ steps.meta.outputs.sha }}
+          UPSTREAM_TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.code }}
+          ROOTFS_TARBALL: work/rootfs.tar.gz
+          REPO: ${{ github.repository }}
+          WORK_DIR: work/build
+          OUT_DIR: dist
+        run: bash scripts/build-module.sh
+
+      - name: Verify module package manifest and permissions
+        run: python3 scripts/verify-zip.py dist/workbuddy_ksu-${VERSION}.zip
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+
+      - name: Build Release metadata
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.code }}
+          UPSTREAM_TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ZIP="workbuddy_ksu-${VERSION}.zip"
+          test -f "dist/$ZIP"
+          python3 - <<'PY'
+          import json, os
+          version = os.environ['VERSION']
+          repo = os.environ['REPO']
+          code = int(os.environ['VERSION_CODE'])
+          zip_name = f"workbuddy_ksu-{version}.zip"
+          base = f"https://github.com/{repo}/releases/download/{version}"
+          data = {
+              "version": version,
+              "versionCode": code,
+              "zipUrl": f"{base}/{zip_name}",
+              "changelog": f"{base}/changelog.txt",
+          }
+          import os
+          if not os.path.exists('dist/update.json'):
+              with open('dist/update.json', 'w', encoding='utf-8') as fh:
+                  json.dump(data, fh, ensure_ascii=False, indent=2)
+                  fh.write('\n')
+          PY
+          if [ ! -f dist/module-meta.json ]; then
+            zip_sha=$(sha256sum "dist/$ZIP" | awk '{print $1}')
+            python3 - "$VERSION" "$VERSION_CODE" "$UPSTREAM_TAG" "$zip_sha" "$ZIP" <<'PY'
+          import json, sys
+          version, code, upstream, sha, zip_name = sys.argv[1:6]
+          data = {
+              "version": version,
+              "versionCode": int(code),
+              "upstream": upstream,
+              "zip": zip_name,
+              "zip_sha256": sha,
+          }
+          with open('dist/module-meta.json', 'w', encoding='utf-8') as fh:
+              json.dump(data, fh, ensure_ascii=False, indent=2)
+              fh.write('\n')
+          PY
+          fi
+          if [ ! -f dist/changelog.txt ]; then
+            {
+              echo "WorkBuddy 面板与网关（KernelSU 模块）${VERSION}"
+              echo
+              echo "上游: ithtelab/workbuddy-manager ${UPSTREAM_TAG}"
+              echo "Release: https://github.com/ithtelab/workbuddy-manager/releases/tag/${UPSTREAM_TAG}"
+              echo "说明: https://github.com/${REPO}#readme"
+              echo
+              echo "数据目录 /data/adb/workbuddy 在模块更新时保留。"
+            } > dist/changelog.txt
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ZIP="dist/workbuddy_ksu-${VERSION}.zip"
+          ( cd dist && sha256sum "workbuddy_ksu-${VERSION}.zip" update.json changelog.txt module-meta.json > SHA256SUMS )
+          ASSETS=("$ZIP" dist/update.json dist/changelog.txt dist/module-meta.json dist/SHA256SUMS)
+          if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
+            # A published zip is immutable. Only fill in assets that are missing,
+            # and refuse to continue if GitHub's recorded digest differs.
+            RELEASE_JSON=$(gh api "repos/$REPO/releases/tags/$VERSION")
+            existing_digest=$(jq -r --arg name "workbuddy_ksu-${VERSION}.zip" \
+              '.assets[]? | select(.name == $name) | .digest // empty' <<<"$RELEASE_JSON" | head -n 1)
+            local_sha=$(sha256sum "$ZIP" | awk '{print $1}')
+            if [ -n "$existing_digest" ] && [ "$existing_digest" != "sha256:$local_sha" ]; then
+              echo "release $VERSION already contains a different zip (digest $existing_digest); bump the revision instead of overwriting" >&2
+              exit 1
+            fi
+            for asset in "${ASSETS[@]}"; do
+              name=$(basename "$asset")
+              if jq -e --arg name "$name" '.assets[]? | select(.name == $name)' <<<"$RELEASE_JSON" >/dev/null; then
+                echo "asset already published, keeping: $name"
+              else
+                gh release upload "$VERSION" "$asset" --repo "$REPO"
+              fi
+            done
+          else
+            gh release create "$VERSION" "${ASSETS[@]}" --repo "$REPO" \
+              --title "WorkBuddy KSU ${VERSION}" \
+              --notes-file dist/changelog.txt --latest
+          fi
+          if gh release view "$VERSION" --repo "$REPO" --json isDraft --jq '.isDraft' | grep -qx true; then
+            gh release edit "$VERSION" --repo "$REPO" --draft=false --latest
+          fi
+          gh release view "$VERSION" --repo "$REPO" --json tagName,url,assets \
+            --jq '{tag: .tagName, url: .url, assets: [.assets[].name]}'
+
+      - name: Sync update.json on main
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cp dist/update.json update.json
+          git config user.name "workbuddy-ksu-bot"
+          git config user.email "workbuddy-ksu-bot@users.noreply.github.com"
+          git add update.json
+          if git diff --cached --quiet; then
+            echo "update.json already current"
+          else
+            git commit -m "chore: update update.json for ${VERSION}"
+            git fetch origin main
+            if ! git rebase origin/main; then
+              echo "::error::release $VERSION was published but update.json could not be synced (rebase conflict). Re-run the monitor or release workflow to retry sync." >&2
+              exit 1
+            fi
+            git push origin HEAD:main
+            echo "pushed update.json for ${VERSION}"
+          fi

@@ -1,2 +1,260 @@
-# workbuddy-ksu-module
-WorkBuddy 面板与网关 KernelSU 模块（内置 WebUI + 云端构建/自动更新）
+# WorkBuddy 面板与网关 — KernelSU 模块
+
+把现有 **workbuddy-manager（面板，默认 7864）** 与 **workbuddy2api（主程序，默认 7863）** 打包成一个可直接刷入的 KernelSU 模块，并内置移动端 WebUI 控制台。
+
+- 仓库：<https://github.com/hhhmb763-collab/workbuddy-ksu-module>
+- 模块 id：`workbuddy_ksu`
+- 显示名称：`WorkBuddy 面板与网关`
+- 模块版本：`v<主>.<次>.<修订>`，从 `v0.0.1` 开始；每次上游更新自动将最后一位 +1（例如 `v0.0.1` → `v0.0.2`），上游版本单独记录在 `upstream.json`
+- 仅支持 **arm64** 设备（KernelSU 官方 Manager 中安装，不通过 Recovery）
+- 数据目录：`/data/adb/workbuddy`（升级/重装模块不会覆盖）
+- 更新清单：`update.json`（同时作为每个 Release 的资产发布；`module.prop` 的 `updateJson` 指向 `releases/latest/download/update.json`）
+
+## 一、它做什么
+
+模块内包含：
+
+| 部分 | 位置 | 说明 |
+|---|---|---|
+| 主程序 | `payload/upstream/wb2api` 等 | workbuddy2api 及其签到/登录等辅助二进制（构建时由 arm64 交叉编译） |
+| 面板 | `payload/manager/` | workbuddy-manager 的 `server/` 与构建好的 `web/out/` |
+| Python 运行环境 | `rootfs/` | Ubuntu 24.04 arm64 最小 rootfs + Python 3.12 + requirements.txt |
+| 启动器 | `bin/proot` + `lib/` + `libexec/proot/loader` | Termux proot、loader 与依赖库，负责在没有 systemd 的 Android 上运行 rootfs（`wbctl` 导出 `PROOT_LOADER`） |
+| 热安装 | `hotinstall.sh` + `customize.sh` | 通过 KernelSU Hot Install 请求，安装/更新后后台热重启服务 |
+| 控制脚本 | `bin/wbctl` | 自启动、端口、启停、状态、日志、管理员信息 |
+| WebUI | `webroot/` | KernelSU Manager 打开的移动端控制台 |
+
+服务通过 proot 运行；监听 `127.0.0.1:<端口>`，不对外网卡暴露。面板和网关共享 `/data/adb/workbuddy` 下的持久数据。
+
+## 二、安装
+
+1. 从 [Releases](https://github.com/hhhmb763-collab/workbuddy-ksu-module/releases/latest) 下载 `workbuddy_ksu-*.zip`。
+2. 打开 KernelSU Manager → 模块 → 从本地安装，选择该 zip 文件。
+3. 按提示重启手机。
+4. 在 KernelSU Manager 的模块页面点击 **WebUI**（模块名：WorkBuddy 面板与网关）。
+
+首次启动且「开机自动启动」开启时，模块脚本会自动拉起网关与面板。首次打开 WebUI 如果显示未运行，点击「全部启动」即可。
+
+### 热安装与热重启
+
+- **热安装**：模块在 `customize.sh` 中声明 `MODULE_HOT_INSTALL_REQUEST=true` 与 `MODULE_HOT_RUN_SCRIPT=hotinstall.sh`。KernelSU 安装/更新模块并替换模块目录后，会在后台运行 `hotinstall.sh`，停止旧服务并用新文件启动新服务——**不需要重启手机**（本模块不修改 system 分区，热安装可以覆盖全部改动）。`hotinstall.sh` 立即返回并把停止/启动放到后台，日志写入 `/data/adb/workbuddy/logs/hotinstall.log`，不会卡住安装器的 30 秒上限。
+- **热重启（停用模块再启用模块）**：模块会常驻一个热停用监听进程 `bin/wbwatch.sh`（启动时复制到 `/data/adb/workbuddy/bin/`，不随模块目录替换而消失）。在 KernelSU Manager 中**停用模块**会写入 `disable` 标记，`wbwatch.sh` 检测到后自动停止网关和面板；**重新启用模块**会删除该标记，`wbwatch.sh` 在停用前服务正在运行（或开机自启开启）时自动重新启动两个服务，否则保持停止——全程无需重启手机。请在停用后等待几秒让服务停完，再启用模块。`remove` 标记会停止服务并退出监听。
+- WebUI 状态里显示「热停用监听」与「控制代理」状态，并提供「启动热停用监听」「启动控制代理」按钮；WebUI 的「重启服务」按钮只等同于 `wbctl service restart all`（不涉及模块停用/启用），也可以使用模块动作按钮（`action.sh`）。
+- 热安装/热重启只替换模块目录或重启服务；`/data/adb/workbuddy` 下的配置、账号、密钥保持不变。
+- 热安装需要 KernelSU 安装器支持 `KSU_HAS_HOT_INSTALL`；旧版本 KernelSU 会自动退回“重启后生效”，安装界面会提示。最低建议 KernelSU Manager/ksud 版本以实际安装器是否提供 `KSU_HAS_HOT_INSTALL=true` 为准（旧版不会破坏安装，只是需要重启）。
+- 面板通过宿主控制代理 `wbhostd.sh` 启停网关，因此单独重启面板/只改面板端口不会杀掉网关；代理状态可在 WebUI 查看并手动启动。
+- KernelSU Manager 在模块更新后可能仍显示重启提示或需要刷新页面才出现新的 WebUI 入口，这是管理器界面行为；服务本身已按热安装/热重启流程重启。
+
+### 依赖
+
+- arm64 Android 设备，已安装 KernelSU（Manager 版本建议与模块同步使用的 v3.x）
+- 不需要预装 Python、Node、proot 或 Termux；这些都在模块内
+- 需要网络访问（面板/网关访问上游、检查更新）
+
+## 三、WebUI 功能
+
+### 1. 自启动开关
+
+「启动设置」里的开关控制模块加载时是否自动启动网关与面板。状态保存在 `/data/adb/workbuddy/settings.env` 的 `AUTOSTART=0/1`，重启和模块更新后保持。
+
+### 2. 修改端口
+
+「端口设置」中可以分别修改：
+
+- 网关端口（写回 `/data/adb/workbuddy/upstream/config.json` 的 `listen`）
+- 面板端口（作为面板启动参数，并写入 `WB_MANAGER_PORT`）
+
+点击「保存并应用」后：
+
+1. 先检查目标端口是否被其他进程监听；
+2. 写入设置文件；
+3. 重启对应的服务（改了网关端口时同时重启面板，因为面板要改用新的 `WB2API_BASE`）；
+4. 等待新端口真正进入 LISTEN 状态；
+5. 如果启动失败，自动回滚到旧端口并重启旧服务，并提示失败原因。
+6. 设置会保存在 `settings.env`，下次启动继续生效。
+
+### 3. 查看管理员账号（显示 / 隐藏）
+
+「管理员账号」默认打码显示；点击「显示」时通过 root shell 读取本机数据目录：
+
+- 用户名：解析 `/data/adb/workbuddy/manager/users.json`
+- 初始密码：`/data/adb/workbuddy/manager/initial-admin-password.txt`（0600）
+
+首次启动面板时，模块会先生成随机管理员密码并写入该文件，再把 `WB_ADMIN_PASSWORD` 交给面板首次启动使用，这样面板自己的日志里也不会出现明文初始密码。若已经在面板里改过密码，初始文件会被面板删除，WebUI 显示「已在面板中修改（无法读取明文）」。
+
+再次点击「隐藏」会立即清掉 DOM 中的密码文本并从页面内存中移除。
+
+### 4. 其它功能
+
+- **运行状态**：每 15 秒刷新，显示网关/面板的 PID、端口、是否在监听。状态来自 `wbctl status`。
+- **启动 / 停止 / 重启**：每个服务单独操作，也可「全部启动/全部停止」。
+- **打开面板**：用 Android `am start` 在系统浏览器打开 `http://127.0.0.1:<面板端口>/`；页面同时显示可复制的地址。
+- **日志**：「网关」显示 `wb2api.log`（stderr），「面板」显示 `manager.log`，展示最近 150 行，支持刷新与仅清空显示。
+- **版本与更新**：显示当前模块版本，点击「检查更新」请求 GitHub API 获取最新 Release 并比较 `versionCode`，给出提示和 Release 链接。实际安装更新在 KernelSU Manager 中进行。
+- **管理员账号**支持显示/隐藏，不写入任何日志。
+
+## 四、数据、安全与升级
+
+### 数据目录
+
+```
+/data/adb/workbuddy/
+├── settings.env                 # AUTOSTART / UPSTREAM_PORT / MANAGER_PORT（0600）
+├── runtime.env                  # 启动时生成的 WB_* 环境（0600）
+├── resolv.conf / hosts          # 从 Android 网络生成，bind 进 rootfs
+├── upstream/config.json         # 上游配置，api_key 首次随机生成（0600）
+├── auths/                       # 账号凭证（0600，目录 0700）
+├── state/state.json             # 上游冷却/禁用状态
+├── manager/
+│   ├── manager.db               # 面板数据库
+│   ├── users.json               # 管理用户与密码哈希（0600）
+│   └── initial-admin-password.txt
+├── logs/                        # manager.log / wb2api.log / module.log ...
+├── run/                         # PID 文件
+└── backups/                     # 预留
+```
+
+- 升级模块时只替换模块目录（代码、rootfs、二进制）；`/data/adb/workbuddy` 原样保留。
+- 卸载模块不会删除 `/data/adb/workbuddy`；重新安装后配置和账号仍在。
+- 所有含凭据的文件都在 `0700` 目录、`0600` 文件权限下创建（`umask 077`）。
+- WebUI 不会把密码/密钥写入日志；`module.log` 只记录启停与错误。Rootfs 的 `/etc/resolv.conf`、`/etc/hosts` 由 proot 在启动时绑定，不包含设备私密信息。
+- 管理员仍建议首次登录后在面板「设置 → 管理用户」修改密码；面板自带接口密钥管理。
+- 面板自带的「一键更新 / 系统更新」在模块形态下已禁用：组装时排除了 `server/deploy/update.py`，请只通过 KernelSU Manager 更新模块，避免面板改写模块内代码。面板里对应的更新入口会提示不可用。
+- 模块没有服务进程看门狗：若系统后台策略杀掉网关/面板进程，不会自动拉起；请在 WebUI 点「全部启动」，或让系统允许 KernelSU 后台运行。`wbwatch.sh` 只负责「停用/启用模块」的热重启，不监控服务存活。日志超过 5 MB 会在下次启动时截断保留尾部 1 MB。
+- 如果手机在模块处于停用状态时重启，`service.sh` 不会执行，watcher 也不会运行；之后重新启用模块需要手动启动服务或再重启一次（可点 WebUI「启动热停用监听」后再停用/启用）。
+
+### 升级时端口是否保留
+
+`settings.env` 保留，`upstream/config.json` 的 `listen` 在每次启动时按 `UPSTREAM_PORT` 校准；因此升级后端口不会丢，且真实生效。
+
+## 五、云端构建与发布
+
+所有产物都在 GitHub Actions 里构建，不依赖本机编译环境：
+
+- 工作流：[`.github/workflows/release.yml`](.github/workflows/release.yml)
+- 触发方式：`workflow_dispatch`（手动，或由上游监控脚本 `gh workflow run` 调度）
+- 构建内容：
+  1. 下载 `upstream.json` 中固定的 `ithtelab/workbuddy-manager` Release 资产，并校验 `sha256`；
+  2. 用 Go 1.22.5 交叉编译 arm64 的 `wb2api/signin_bin/login/credit/trial_bin/activity_bin`；
+  3. 用 QEMU + buildx 在 amd64 runner 上构建 arm64 Ubuntu rootfs（`ci/rootfs.Dockerfile`，自动 `pip install -r server/requirements.txt`），导出 `rootfs.tar.gz`；
+  4. 组装模块：`server/`、`web/out/`、上游二进制与脚本、WebUI、`module.prop`、`update.json`；
+  5. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
+  6. 把本次的 `update.json` 提交回 `main`，供 `releases/latest/download/update.json` 和仓库内文件保持一致。
+
+模块的 `module.prop` 写入：
+
+```
+updateJson=https://github.com/hhhmb763-collab/workbuddy-ksu-module/releases/latest/download/update.json
+```
+
+KernelSU Manager 读取该地址，在模块页面提示更新；下载 zip 后走正常的模块更新流程，`/data/adb/workbuddy` 不受影响。
+
+## 六、上游自动监控与自适应发布
+
+### 1. GitHub Actions 定时运行
+
+工作流：[`.github/workflows/monitor-upstream.yml`](.github/workflows/monitor-upstream.yml)
+
+- 每 6 小时（cron `23 */6 * * *`）以及手动 `workflow_dispatch` 运行；
+- 实际执行脚本：[`scripts/monitor-upstream.sh`](scripts/monitor-upstream.sh)
+- 脚本流程：
+  1. 查询 `ithtelab/workbuddy-manager` 的最新 Release（上游面板与主程序随同一个包发布；脚本同时校验包内 `upstream/` 源码与 `server/requirements.txt` 是否存在）；
+  2. 若 tag 比 `upstream.json` 新：下载 tarball、校验 Release 说明里的 sha256、检查 `server/main.py`、`web/out/index.html`、`upstream/go.mod`、`upstream/cmd/server/main.go`、`server/requirements.txt`，更新 `upstream.json`（含 `upstream_id`）；
+  3. 把模块版本最后一位 +1 并计算 `versionCode`，写入 `version.json`，提交并推送 `main`；
+  4. 调用 `gh workflow run release.yml --ref main` 触发同一条云端构建流水线；
+  5. 等待 Release 工作流完成，并确认 `gh release view <version>` 已发布；
+  6. 全程输出日志到 stdout 与 `monitor-upstream.log`；失败时打印失败原因（命令、退出码、工作流行 URL）并以非 0 退出，Actions 运行标记为失败。日志作为 artifact 上传。
+- 没有新版本时，脚本还会检查 `version.json` 对应的 Release 是否存在、`update.json` 是否已同步；缺失会重新触发 release 工作流补齐（发布失败或合并后首次运行不会卡死）。
+- 手动强制发一次模块版本（上游未变也把模块版本最后一位 +1）：`workflow_dispatch` 勾选 `force_revision`，或本地执行：
+
+```bash
+FORCE_REVISION=1 GH_TOKEN=*** scripts/monitor-upstream.sh
+```
+
+### 2. 本地 cron / systemd timer
+
+脚本也可以不依赖 Actions 运行（需要 `gh` 已登录且对仓库有写权限）。本地运行默认要求当前在 `main` 分支，否则会拒绝提交；在功能分支调试请用 `--dry-run` 或设置 `ALLOW_NON_MAIN=1`（不建议用于正式发布）：
+
+```bash
+# crontab -e
+23 */6 * * * cd /opt/workbuddy-ksu-module && GH_TOKEN=$(cat /root/.config/wb-gh-token) \
+  bash scripts/monitor-upstream.sh >> /var/log/workbuddy-monitor.out 2>&1
+```
+
+脚本的更新日志同时追加到仓库根目录的 `monitor-upstream.log`（已被 `.gitignore` 忽略；Actions 中作为 artifact 上传）。
+
+常用参数：
+
+| 参数 | 作用 |
+|---|---|
+| `--dry-run` | 只检查与校验，不改文件、不推送、不发布 |
+| `--prepare-only` | 本地更新 `upstream.json`/`version.json`，不提交不触发 |
+| `--no-wait` | 触发云端构建后直接返回（不等 Release） |
+| `--force-revision` | 上游未更新也把模块版本最后一位 +1 发布 |
+
+## 七、排障
+
+| 现象 | 排查 |
+|---|---|
+| WebUI 显示「请在 KernelSU 管理器的模块 WebUI 中打开」 | 必须从 KernelSU Manager 的模块页面打开 WebUI，普通浏览器没有 root shell 桥 |
+| 点击启动后提示端口未监听 | 查看「日志 → 面板/网关」；首次启动面板需要几秒；检查端口是否被占用（WebUI 保存端口时会预检） |
+| 面板打开空白/502 | 确认面板已启动且端口与 WebUI 右上输入框一致；查看 `manager.log` |
+| 账号登录不上 | 在 WebUI「管理员账号 → 显示」读取初始密码；改过密码则用改后的密码 |
+| 无法解析域名 | 模块从 Android 网络属性/`dumpsys connectivity` 提取 DNS，失败时回退 `223.5.5.5/119.29.29.29/8.8.8.8`；可在 `settings.env` 旁手动编辑 `resolv.conf`（会被下次启动覆盖）或设置环境变量 `WB_DNS_SERVERS`（调试用） |
+| 更新后服务没变 | 模块更新需要重启；WebUI 中手动「全部重启」也可立即生效 |
+| 想完全重置数据 | 停止服务后删除 `/data/adb/workbuddy`（会丢失账号、密钥、面板数据，操作前先备份） |
+
+日志位置：
+
+- 模块控制日志：`/data/adb/workbuddy/logs/module.log`
+- 面板：`/data/adb/workbuddy/logs/manager.log`
+- 网关：`/data/adb/workbuddy/logs/wb2api.log`、`wb2api-chat.log`
+
+## 八、本地验证与开发
+
+本仓库的脚本可在 Linux 上静态检查：
+
+```bash
+sh -n module/bin/wbctl
+bash -n scripts/build-module.sh
+bash -n scripts/monitor-upstream.sh
+node --check module/webroot/app.js
+```
+
+本仓库的验证记录见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。核心验证在 `WB_RUNNER=chroot` 模式下用真实 rootfs + 真实面板/网关进程完成，覆盖：
+
+- `wbctl init` / 状态 JSON；
+- 管理员初始密码生成、显示与隐藏数据源；
+- 保存自启动、修改端口、新端口真实监听、重启后端口保持；
+- 模块构建脚本与 `update.json` 结构；
+- WebUI 在 jsdom 中通过 mock `ksu.exec` 驱动的点击流程（自启动开关、端口保存、管理员显示/隐藏、日志、服务启停）。
+
+> 真实 KernelSU 设备测试：KernelSU 需要 arm64 真机刷入，本仓库的普通开发环境无法代替设备验证；CI 在 GitHub Actions 上执行 arm64 交叉编译与根文件系统构建。
+
+## 九、目录结构
+
+```
+.github/workflows/
+  release.yml              # 云端构建 + 创建/更新 Release
+  monitor-upstream.yml     # 定时监控上游并触发 release
+module/
+  bin/wbctl                # 控制脚本
+  bin/wbwatch.sh           # 停用/启用模块的热重启监听（复制到数据目录常驻）
+  bin/wbhostd.sh           # 宿主控制代理：面板经它启停网关，网关不被面板重启连带杀掉
+  bin/proot, lib/, libexec/proot/loader  # Android arm64 proot 与依赖库
+  run/                     # rootfs 内的启停脚本（由管理器调用）
+  webroot/                 # 模块 WebUI（index.html / app.js / style.css）
+  module.prop.in           # 版本占位模板
+  hotinstall.sh            # KernelSU 热安装钩子（setsid 脱离安装器）
+  hotinstall-bg.sh         # 热安装后的后台热重启worker
+  customize.sh service.sh action.sh uninstall.sh emulated-soft-reboot.sh
+ci/rootfs.Dockerfile       # arm64 Python rootfs 构建文件
+scripts/
+  build-module.sh          # 组装 zip
+  verify-zip.py            # 模块 zip 清单/权限校验（CI 与 release 共用）
+  monitor-upstream.sh      # 上游监控 + 发布触发
+docs/TEST_REPORT.md        # 本地验证记录
+upstream.json              # 当前固定的上游版本与 sha256
+version.json               # 当前模块版本与 versionCode
+update.json                # KernelSU 更新清单（Release 资产的一份同步副本）
+```
