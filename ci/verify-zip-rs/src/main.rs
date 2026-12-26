@@ -30,7 +30,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let name = entry.name().to_string();
+        // zip crate v9: name() returns Result<Cow<str>, ZipError>.
+        let name = entry
+            .name()
+            .map(|n| n.into_owned())
+            .unwrap_or_else(|_| format!("<entry {i}>"));
         let mut sink = std::io::sink();
         if let Err(e) = copy(&mut entry, &mut sink) {
             eprintln!("decompress {name}: {e}");
