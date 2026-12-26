@@ -137,7 +137,7 @@
   1. 下载 `upstream.json` 中固定的 `ithtelab/workbuddy-manager` Release 资产，并校验 `sha256`；
   2. 用 Go 1.22.5 交叉编译 arm64 的 `wb2api/signin_bin/login/credit/trial_bin/activity_bin`；
   3. 用 QEMU + buildx 在 amd64 runner 上构建 arm64 Ubuntu rootfs（`ci/rootfs.Dockerfile`，自动 `pip install -r server/requirements.txt`），导出 `rootfs.tar.gz`；
-  4. 组装模块：`server/`、`web/out/`、上游二进制与脚本、WebUI、`module.prop`、`update.json`；
+  4. 组装模块：`server/`、`web/out/`、上游二进制与脚本、WebUI、`module.prop`、`update.json`；用 `scripts/pack-module.py`（Python zipfile）打包，`module.prop` 放首位，`rootfs.tar.gz` 以 stored 方式写入，避免 Info-ZIP 额外字段/二次压缩导致 KernelSU 解压失败；
   5. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
   6. 把本次的 `update.json` 提交回 `main`，供 `releases/latest/download/update.json` 和仓库内文件保持一致。
 
@@ -235,7 +235,7 @@ node --check module/webroot/app.js
 
 ```
 .github/workflows/
-  release.yml              # 云端构建 + 创建/更新 Release
+  release.yml              # 云端构建 + 创建/更新 Release（含 Rust zip crate 解压校验）
   monitor-upstream.yml     # 定时监控上游并触发 release
 module/
   bin/wbctl                # 控制脚本
@@ -251,7 +251,8 @@ module/
 ci/rootfs.Dockerfile       # arm64 Python rootfs 构建文件
 scripts/
   build-module.sh          # 组装 zip
-  verify-zip.py            # 模块 zip 清单/权限校验（CI 与 release 共用）
+  pack-module.py           # Python zipfile 打包（rootfs stored、module.prop 首位）
+  verify-zip.py            # 模块 zip 清单/权限/CRC 校验（CI 与 release 共用）
   monitor-upstream.sh      # 上游监控 + 发布触发
 docs/TEST_REPORT.md        # 本地验证记录
 upstream.json              # 当前固定的上游版本与 sha256

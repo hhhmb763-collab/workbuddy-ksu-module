@@ -91,6 +91,15 @@ jobs:
           python3 scripts/verify-zip.py "$ZIP"
           unzip -l "$ZIP" | head -40
 
+      - name: Install Rust for ksud-compatible zip extraction check
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify with Rust zip crate (same family as ksud)
+        run: |
+          set -euo pipefail
+          ZIP=$(ls dist/workbuddy_ksu-*.zip)
+          cargo run --quiet --manifest-path ci/verify-zip-rs/Cargo.toml -- "$ZIP"
+
       - name: Upload built module artifact
         uses: actions/upload-artifact@v4
         with:
