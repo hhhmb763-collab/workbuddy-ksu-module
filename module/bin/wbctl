@@ -1,0 +1,570 @@
+#!/system/bin/sh
+# WorkBuddy KSU module controller.
+# Runs as root from the KernelSU WebUI and boot scripts. Module code is read-only
+# in spirit; user data lives in $DATA_HOST and is mounted at /data in the rootfs.
+set -u
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+MODDIR=${WB_MODDIR:-$(CDPATH= cd -- "$SELF_DIR/.." && pwd)}
+DATA_HOST=${WB_DATA_DIR:-/data/adb/workbuddy}
+ROOTFS=${WB_ROOTFS:-$MODDIR/rootfs}
+PAYLOAD=${WB_PAYLOAD:-$MODDIR/payload}
+RUNNER=${WB_RUNNER:-proot}
+PROOT_BIN=${WB_PROOT_BIN:-$MODDIR/bin/proot}
+PROOT_LIB=${WB_PROOT_LIB:-$MODDIR/lib}
+CHROOT_BIN=${WB_CHROOT:-$(command -v chroot 2>/dev/null || true)}
+
+SETTINGS="$DATA_HOST/settings.env"
+LOG_DIR="$DATA_HOST/logs"
+RUN_DIR="$DATA_HOST/run"
+MODLOG="$LOG_DIR/module.log"
+UPSTREAM_PID="$RUN_DIR/upstream.pid"
+MANAGER_PID="$RUN_DIR/manager.pid"
+
+PATH=/data/adb/ksu/bin:/system/bin:/system/xbin:/vendor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}
+if [ "${RUNNER:-proot}" = "chroot" ]; then
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+fi
+export PATH
+
+if command -v setsid >/dev/null 2>&1; then
+  SETSID_PREFIX="setsid"
+elif [ -x /data/adb/ksu/bin/busybox ]; then
+  SETSID_PREFIX="/data/adb/ksu/bin/busybox setsid"
+else
+  SETSID_PREFIX=""
+fi
+
+if [ "$RUNNER" != "chroot" ]; then
+  LD_LIBRARY_PATH="$PROOT_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  PROOT_TMP_DIR="$DATA_HOST/tmp"
+  export LD_LIBRARY_PATH PROOT_TMP_DIR
+fi
+
+TZVAL=$(getprop persist.sys.timezone 2>/dev/null || true)
+case "$TZVAL" in ''|*[!A-Za-z0-9_+/-]*) TZVAL=UTC;; esac
+
+umask 077
+
+log() {
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$MODLOG" 2>/dev/null || true
+}
+err() { printf '%s\n' "$*" >&2; log "ERROR: $*"; }
+die() { err "$*"; exit 1; }
+
+valid_port() {
+  case "$1" in ''|*[!0-9]*) return 1;; esac
+  [ "${#1}" -le 5 ] || return 1
+  [ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 65535 ] 2>/dev/null
+}
+
+rand_hex() {
+  if [ -r /proc/sys/kernel/random/uuid ]; then
+    sed 's/[^0-9a-fA-F]//g' < /proc/sys/kernel/random/uuid
+  else
+    printf '%s%s' "$(date +%s 2>/dev/null)" "$$"
+  fi
+}
+
+init_dirs() {
+  mkdir -p "$DATA_HOST/manager" "$DATA_HOST/upstream" "$DATA_HOST/auths" \
+           "$DATA_HOST/state" "$LOG_DIR" "$RUN_DIR" "$DATA_HOST/tmp" "$DATA_HOST/backups" || return 1
+  chmod 700 "$DATA_HOST" "$DATA_HOST/manager" "$DATA_HOST/auths" "$DATA_HOST/state" "$RUN_DIR" 2>/dev/null || true
+  return 0
+}
+
+read_settings() {
+  AUTOSTART=1
+  UPSTREAM_PORT=7863
+  MANAGER_PORT=7864
+  if [ -f "$SETTINGS" ]; then
+    _rs_v=$(sed -n 's/^AUTOSTART=//p' "$SETTINGS" 2>/dev/null | head -n 1)
+    if [ "$_rs_v" = "0" ] || [ "$_rs_v" = "1" ]; then AUTOSTART=$_rs_v; fi
+    _rs_v=$(sed -n 's/^UPSTREAM_PORT=//p' "$SETTINGS" 2>/dev/null | head -n 1)
+    if valid_port "$_rs_v"; then UPSTREAM_PORT=$_rs_v; fi
+    _rs_v=$(sed -n 's/^MANAGER_PORT=//p' "$SETTINGS" 2>/dev/null | head -n 1)
+    if valid_port "$_rs_v"; then MANAGER_PORT=$_rs_v; fi
+  fi
+  if [ "$UPSTREAM_PORT" = "$MANAGER_PORT" ]; then
+    UPSTREAM_PORT=7863
+    MANAGER_PORT=7864
+  fi
+}
+
+write_settings() {
+  _auto=$1; _up=$2; _mp=$3
+  tmp="$DATA_HOST/.settings.$$"
+  printf 'AUTOSTART=%s\nUPSTREAM_PORT=%s\nMANAGER_PORT=%s\n' "$_auto" "$_up" "$_mp" > "$tmp" || return 1
+  chmod 600 "$tmp" 2>/dev/null || true
+  mv "$tmp" "$SETTINGS" || { rm -f "$tmp"; return 1; }
+  return 0
+}
+
+ensure_upstream_config() {
+  cfg="$DATA_HOST/upstream/config.json"
+  template="$MODDIR/defaults/upstream-config.json"
+  if [ -f "$cfg" ]; then return 0; fi
+  [ -f "$template" ] || { err "缺少默认配置模板 $template"; return 1; }
+  cp "$template" "$cfg" || return 1
+  chmod 600 "$cfg" 2>/dev/null || true
+  key=$(rand_hex)
+  tmp="$DATA_HOST/upstream/.config.$$"
+  sed "s/__WB_API_KEY__/$key/g" "$cfg" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" 2>/dev/null || true
+  mv "$tmp" "$cfg" || { rm -f "$tmp"; return 1; }
+  return 0
+}
+
+sync_listen() {
+  cfg="$DATA_HOST/upstream/config.json"
+  [ -f "$cfg" ] || return 0
+  tmp="$DATA_HOST/upstream/.config.$$"
+  sed "s/\"listen\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"listen\": \"127.0.0.1:$UPSTREAM_PORT\"/" \
+      "$cfg" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" 2>/dev/null || true
+  mv "$tmp" "$cfg" || { rm -f "$tmp"; return 1; }
+  return 0
+}
+
+write_network_files() {
+  raw="$DATA_HOST/.dns.$$"
+  : > "$raw" || return 1
+  if [ -n "${WB_DNS_SERVERS:-}" ]; then
+    for s in $WB_DNS_SERVERS; do
+      case "$s" in ''|*[!0-9a-fA-F:.]*) ;; *) printf '%s\n' "$s" >> "$raw";; esac
+    done
+  else
+    for k in net.dns1 net.dns2 net.dns3 net.dns4; do
+      s=$(getprop "$k" 2>/dev/null || true)
+      case "$s" in ''|*[!0-9a-fA-F:.]*) ;; *) printf '%s\n' "$s" >> "$raw";; esac
+    done
+    if command -v dumpsys >/dev/null 2>&1; then
+      dumpsys connectivity 2>/dev/null \
+        | sed -n 's/.*DnsAddresses: \[\([^]]*\)\].*/\1/p' \
+        | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+        | grep -E '^[0-9a-fA-F:.]+$' >> "$raw" 2>/dev/null || true
+    fi
+  fi
+  if ! grep -q '[0-9]' "$raw" 2>/dev/null; then
+    printf '223.5.5.5\n119.29.29.29\n8.8.8.8\n' >> "$raw"
+  fi
+  rt="$DATA_HOST/.resolv.$$"
+  {
+    echo "# generated by workbuddy-ksu"
+    sed -n 's/^\([0-9a-fA-F:.]*\)$/nameserver \1/p' "$raw"
+    echo "options timeout:2 attempts:2"
+  } > "$rt" || { rm -f "$raw" "$rt"; return 1; }
+  chmod 644 "$rt" 2>/dev/null || true
+  mv "$rt" "$DATA_HOST/resolv.conf" || { rm -f "$raw" "$rt"; return 1; }
+  rm -f "$raw"
+  ht="$DATA_HOST/.hosts.$$"
+  {
+    echo "127.0.0.1 localhost"
+    if [ -r /system/etc/hosts ]; then
+      grep -v '^[[:space:]]*#' /system/etc/hosts 2>/dev/null || true
+    fi
+  } > "$ht"
+  chmod 644 "$ht" 2>/dev/null || true
+  mv "$ht" "$DATA_HOST/hosts" || { rm -f "$ht"; return 1; }
+  if [ "$RUNNER" = "chroot" ]; then
+    cp "$DATA_HOST/resolv.conf" "$ROOTFS/etc/resolv.conf" 2>/dev/null || true
+    cp "$DATA_HOST/hosts" "$ROOTFS/etc/hosts" 2>/dev/null || true
+  fi
+  return 0
+}
+
+port_listening() {
+  # /proc/net/tcp can be hidden on Android (hidepid/SELinux), so ask the
+  # bundled Python in the rootfs to try a loopback connection instead.
+  _port=${1:-}
+  case "$_port" in ''|*[!0-9]*) return 1;; esac
+  _check='import socket,sys
+try:
+    s = socket.socket()
+    s.settimeout(0.5)
+    rc = s.connect_ex(("127.0.0.1", int(sys.argv[1])))
+    s.close()
+except Exception:
+    rc = 1
+sys.exit(0 if rc == 0 else 1)'
+  if [ "$RUNNER" = "chroot" ]; then
+    "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      /usr/bin/python3 -c "$_check" "$_port" >/dev/null 2>&1
+  else
+    "$PROOT_BIN" -0 -r "$ROOTFS" -b /dev -b /proc -b /sys \
+      /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      /usr/bin/python3 -c "$_check" "$_port" >/dev/null 2>&1
+  fi
+}
+
+pid_of() {
+  f=$1
+  [ -f "$f" ] || return 1
+  p=$(tr -dc '0-9' < "$f" 2>/dev/null)
+  [ -n "$p" ] || return 1
+  [ "$p" -gt 1 ] 2>/dev/null || return 1
+  if kill -0 "$p" 2>/dev/null; then printf '%s\n' "$p"; return 0; fi
+  return 1
+}
+
+service_running() {
+  pid_of "$1" >/dev/null 2>&1
+}
+
+wait_for_port() {
+  f=$1; port=$2; max=$3; i=0
+  while [ "$i" -lt "$max" ]; do
+    # The detached session writes its PID right after setsid; give it a beat
+    # before treating a missing PID file as a failed start.
+    if [ -f "$f" ]; then
+      if ! service_running "$f"; then return 2; fi
+      if port_listening "$port"; then return 0; fi
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+stop_by_pidfile() {
+  f=$1
+  if [ -f "$f" ]; then
+    p=$(tr -dc '0-9' < "$f" 2>/dev/null)
+    if [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && kill -0 "$p" 2>/dev/null; then
+      kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true
+      i=0
+      while kill -0 "$p" 2>/dev/null && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+      if kill -0 "$p" 2>/dev/null; then
+        kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true
+      fi
+    fi
+    rm -f "$f"
+  fi
+  return 0
+}
+
+launch_detached() {
+  # launch_detached <pidfile> <stdout> <stderr> <command...>
+  _pidfile=$1; _out=$2; _err=$3; shift 3
+  if [ -n "$SETSID_PREFIX" ]; then
+    $SETSID_PREFIX sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$_pidfile" "$@" >> "$_out" 2>> "$_err" < /dev/null &
+  else
+    sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$_pidfile" "$@" >> "$_out" 2>> "$_err" < /dev/null &
+  fi
+  return 0
+}
+
+tail_log_hint() {
+  f=$1
+  if [ -f "$f" ]; then
+    printf '\n最近日志：\n'
+    tail -n 6 "$f" 2>/dev/null | sed 's/^/  | /'
+  fi
+}
+
+prepare_admin() {
+  ADD_ADMIN_PASSWORD=0
+  ADMIN_PASSWORD=""
+  users="$DATA_HOST/manager/users.json"
+  pwfile="$DATA_HOST/manager/initial-admin-password.txt"
+  if [ ! -f "$users" ]; then
+    if [ ! -s "$pwfile" ]; then
+      tmp="$DATA_HOST/manager/.initial-pass.$$"
+      rand_hex > "$tmp" || { rm -f "$tmp"; return 1; }
+      chmod 600 "$tmp" 2>/dev/null || true
+      mv "$tmp" "$pwfile" || { rm -f "$tmp"; return 1; }
+    fi
+    ADMIN_PASSWORD=$(tr -d '\r\n' < "$pwfile" 2>/dev/null)
+    if [ -n "$ADMIN_PASSWORD" ]; then ADD_ADMIN_PASSWORD=1; fi
+  fi
+  return 0
+}
+
+write_runtime_env() {
+  with_pw=${1:-0}
+  tmp="$DATA_HOST/.runtime.$$"
+  {
+    echo "WB_MANAGER_HOST=127.0.0.1"
+    echo "WB_MANAGER_PORT=$MANAGER_PORT"
+    echo "WB2API_BASE=http://127.0.0.1:$UPSTREAM_PORT"
+    echo "WB2API_MODE=native"
+    echo "WB2API_START_SCRIPT=/app/run/start-wb2api.sh"
+    echo "WB2API_STOP_SCRIPT=/app/run/stop-wb2api.sh"
+    echo "WB_AUTH_DIR=/data/auths"
+    echo "WB_UPSTREAM_CONFIG=/data/upstream/config.json"
+    echo "WB_UPSTREAM_DIR=/app/upstream"
+    echo "WB2API_LOG_FILE=/data/logs/wb2api.log"
+    echo "WB2API_CHAT_LOG_FILE=/data/logs/wb2api-chat.log"
+    echo "WB_DATA_DIR=/data/manager"
+    echo "WB_DB=/data/manager/manager.db"
+    echo "WB_USERS_FILE=/data/manager/users.json"
+    echo "WB_STATIC_DIR=/app/manager/web/out"
+    echo "WB_ACCESS_LOG=0"
+    echo "WB_SECURE_COOKIE=0"
+    echo "UPSTREAM_PORT=$UPSTREAM_PORT"
+    echo "MANAGER_PORT=$MANAGER_PORT"
+    if [ "$with_pw" = "1" ] && [ -n "$ADMIN_PASSWORD" ]; then
+      echo "WB_ADMIN_PASSWORD=$ADMIN_PASSWORD"
+    fi
+  } > "$tmp" || return 1
+  chmod 600 "$tmp" 2>/dev/null || true
+  mv "$tmp" "$DATA_HOST/runtime.env" || { rm -f "$tmp"; return 1; }
+  return 0
+}
+
+start_upstream() {
+  init_dirs || return 1
+  read_settings
+  write_network_files || { err "无法生成 DNS/hosts 配置"; return 1; }
+  ensure_upstream_config || return 1
+  sync_listen || { err "无法写入上游监听端口"; return 1; }
+
+  if service_running "$UPSTREAM_PID" && port_listening "$UPSTREAM_PORT"; then
+    echo "网关已在运行（端口 $UPSTREAM_PORT）"
+    return 0
+  fi
+  if service_running "$UPSTREAM_PID"; then stop_by_pidfile "$UPSTREAM_PID"; fi
+  rm -f "$UPSTREAM_PID"
+
+  main_cmd='cd /app/upstream && exec /app/upstream/wb2api -config /data/upstream/config.json'
+  log "start upstream port=$UPSTREAM_PORT"
+  if [ "$RUNNER" = "chroot" ]; then
+    launch_detached "$UPSTREAM_PID" "$LOG_DIR/wb2api-chat.log" "$LOG_DIR/wb2api.log" \
+      "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" \
+      /bin/bash -c "$main_cmd"
+  else
+    launch_detached "$UPSTREAM_PID" "$LOG_DIR/wb2api-chat.log" "$LOG_DIR/wb2api.log" \
+      "$PROOT_BIN" --kill-on-exit -0 -r "$ROOTFS" \
+      -b /dev -b /proc -b /sys \
+      -b "$PAYLOAD/manager:/app/manager" -b "$PAYLOAD/upstream:/app/upstream" -b "$PAYLOAD/run:/app/run" \
+      -b "$DATA_HOST:/data" -b "$DATA_HOST/resolv.conf:/etc/resolv.conf" -b "$DATA_HOST/hosts:/etc/hosts" \
+      -w /app/upstream /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" \
+      /bin/bash -c "$main_cmd"
+  fi
+  if ! wait_for_port "$UPSTREAM_PID" "$UPSTREAM_PORT" 30; then
+    err "网关启动失败，请检查日志。$(tail_log_hint "$LOG_DIR/wb2api.log")"
+    stop_by_pidfile "$UPSTREAM_PID"
+    return 1
+  fi
+  echo "网关已启动（端口 $UPSTREAM_PORT）"
+  return 0
+}
+
+start_manager() {
+  init_dirs || return 1
+  read_settings
+  write_network_files || { err "无法生成 DNS/hosts 配置"; return 1; }
+  ensure_upstream_config || return 1
+  prepare_admin || { err "无法生成管理员初始密码"; return 1; }
+
+  if service_running "$MANAGER_PID" && port_listening "$MANAGER_PORT"; then
+    echo "面板已在运行（端口 $MANAGER_PORT）"
+    return 0
+  fi
+  if service_running "$MANAGER_PID"; then stop_by_pidfile "$MANAGER_PID"; fi
+  rm -f "$MANAGER_PID"
+
+  write_runtime_env "$ADD_ADMIN_PASSWORD" || { err "无法写入运行环境"; return 1; }
+  main_cmd='set -a; . /data/runtime.env; set +a; cd /app/manager && exec /usr/bin/python3 -m uvicorn server.main:app --host 127.0.0.1 --port "$MANAGER_PORT"'
+  log "start manager port=$MANAGER_PORT"
+  if [ "$RUNNER" = "chroot" ]; then
+    launch_detached "$MANAGER_PID" "$LOG_DIR/manager.log" "$LOG_DIR/manager.log" \
+      "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" PYTHONUNBUFFERED=1 \
+      /bin/bash -c "$main_cmd"
+  else
+    launch_detached "$MANAGER_PID" "$LOG_DIR/manager.log" "$LOG_DIR/manager.log" \
+      "$PROOT_BIN" --kill-on-exit -0 -r "$ROOTFS" \
+      -b /dev -b /proc -b /sys \
+      -b "$PAYLOAD/manager:/app/manager" -b "$PAYLOAD/upstream:/app/upstream" -b "$PAYLOAD/run:/app/run" \
+      -b "$DATA_HOST:/data" -b "$DATA_HOST/resolv.conf:/etc/resolv.conf" -b "$DATA_HOST/hosts:/etc/hosts" \
+      -w /app/manager /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" PYTHONUNBUFFERED=1 \
+      /bin/bash -c "$main_cmd"
+  fi
+  if ! wait_for_port "$MANAGER_PID" "$MANAGER_PORT" 40; then
+    err "面板启动失败，请检查日志。$(tail_log_hint "$LOG_DIR/manager.log")"
+    stop_by_pidfile "$MANAGER_PID"
+    return 1
+  fi
+  if [ "$ADD_ADMIN_PASSWORD" = "1" ]; then
+    write_runtime_env 0 >/dev/null 2>&1 || true
+  fi
+  echo "面板已启动（端口 $MANAGER_PORT）"
+  return 0
+}
+
+stop_upstream() {
+  stop_by_pidfile "$UPSTREAM_PID"
+  echo "网关已停止"
+  return 0
+}
+
+stop_manager() {
+  stop_by_pidfile "$MANAGER_PID"
+  echo "面板已停止"
+  return 0
+}
+
+cmd_init() {
+  init_dirs || return 1
+  read_settings
+  ensure_upstream_config || return 1
+  sync_listen || return 1
+  write_network_files || return 1
+  return 0
+}
+
+cmd_status() {
+  read_settings
+  up_run=0; mg_run=0; up_listen=0; mg_listen=0
+  up_pid=$(pid_of "$UPSTREAM_PID" 2>/dev/null || true)
+  mg_pid=$(pid_of "$MANAGER_PID" 2>/dev/null || true)
+  if [ -n "$up_pid" ]; then up_run=1; fi
+  if [ -n "$mg_pid" ]; then mg_run=1; fi
+  if port_listening "$UPSTREAM_PORT"; then up_listen=1; fi
+  if port_listening "$MANAGER_PORT"; then mg_listen=1; fi
+  auto_json=false; up_json=false; mg_json=false; upl_json=false; mgl_json=false
+  [ "$AUTOSTART" = "1" ] && auto_json=true
+  [ "$up_run" = "1" ] && up_json=true
+  [ "$mg_run" = "1" ] && mg_json=true
+  [ "$up_listen" = "1" ] && upl_json=true
+  [ "$mg_listen" = "1" ] && mgl_json=true
+  version=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -d '\r"\\')
+  vcode=$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -dc '0-9')
+  [ -n "$vcode" ] || vcode=0
+  printf '{"autostart":%s,"upstream_port":%s,"manager_port":%s,"upstream_running":%s,"manager_running":%s,"upstream_listening":%s,"manager_listening":%s,"upstream_pid":%s,"manager_pid":%s,"version":"%s","version_code":%s,"data_dir":"%s"}\n' \
+    "$auto_json" "$UPSTREAM_PORT" "$MANAGER_PORT" "$up_json" "$mg_json" "$upl_json" "$mgl_json" \
+    "${up_pid:-0}" "${mg_pid:-0}" "$version" "$vcode" "$DATA_HOST"
+}
+
+cmd_set_autostart() {
+  _want=${1:-}
+  case "$_want" in on|1) _want=1;; off|0) _want=0;; *) err "用法: wbctl set-autostart on|off"; return 1;; esac
+  read_settings
+  if ! write_settings "$_want" "$UPSTREAM_PORT" "$MANAGER_PORT"; then err "保存失败"; return 1; fi
+  if [ "$_want" = "1" ]; then echo "已开启开机自启动"; else echo "已关闭开机自启动"; fi
+  return 0
+}
+
+cmd_service() {
+  action=${1:-}; target=${2:-all}
+  case "$action" in start|stop|restart) ;; *) err "用法: wbctl service start|stop|restart upstream|manager|all"; return 1;; esac
+  case "$target" in upstream|manager|all) ;; *) err "未知服务: $target"; return 1;; esac
+  case "$action:$target" in
+    start:upstream) start_upstream;;
+    start:manager) start_manager;;
+    start:all) rc=0; start_upstream || rc=1; start_manager || rc=1; return $rc;;
+    stop:upstream) stop_upstream;;
+    stop:manager) stop_manager;;
+    stop:all) stop_manager; stop_upstream;;
+    restart:upstream) stop_upstream; start_upstream;;
+    restart:manager) stop_manager; start_manager;;
+    restart:all) stop_manager; stop_upstream; rc=0; start_upstream || rc=1; start_manager || rc=1; return $rc;;
+  esac
+}
+
+cmd_set_ports() {
+  new_up=${1:-}; new_mp=${2:-}
+  if ! valid_port "$new_up" || ! valid_port "$new_mp"; then err "端口必须是 1-65535 的整数"; return 1; fi
+  if [ "$new_up" = "$new_mp" ]; then err "网关端口和面板端口不能相同"; return 1; fi
+  read_settings
+  old_auto=$AUTOSTART; old_up=$UPSTREAM_PORT; old_mp=$MANAGER_PORT
+  if [ "$new_up" = "$old_up" ] && [ "$new_mp" = "$old_mp" ]; then
+    echo "端口未变化"
+    return 0
+  fi
+  if [ "$new_up" != "$old_up" ] && port_listening "$new_up"; then err "网关端口 $new_up 已被占用"; return 1; fi
+  if [ "$new_mp" != "$old_mp" ] && port_listening "$new_mp"; then err "面板端口 $new_mp 已被占用"; return 1; fi
+
+  up_changed=0; mp_changed=0
+  [ "$new_up" != "$old_up" ] && up_changed=1
+  [ "$new_mp" != "$old_mp" ] && mp_changed=1
+
+  log "ports $old_up/$old_mp -> $new_up/$new_mp"
+  # Manager depends on the upstream port, so it restarts for either change.
+  stop_manager >/dev/null 2>&1 || true
+  if [ "$up_changed" = "1" ]; then stop_upstream >/dev/null 2>&1 || true; fi
+  if ! write_settings "$old_auto" "$new_up" "$new_mp"; then err "保存设置失败"; return 1; fi
+  UPSTREAM_PORT=$new_up; MANAGER_PORT=$new_mp
+  if ! sync_listen; then
+    err "写入上游配置失败，正在回滚端口"
+    rollback_ports "$old_auto" "$old_up" "$old_mp" "$up_changed"
+    return 1
+  fi
+  ok=1
+  if [ "$up_changed" = "1" ]; then start_upstream >/dev/null 2>&1 || ok=0; fi
+  if [ "$ok" = "1" ]; then start_manager >/dev/null 2>&1 || ok=0; fi
+  if [ "$ok" != "1" ]; then
+    err "新端口启动失败，已回滚到原端口。$(tail_log_hint "$LOG_DIR/manager.log")"
+    rollback_ports "$old_auto" "$old_up" "$old_mp" "$up_changed"
+    return 1
+  fi
+  echo "端口已更新并生效：网关 $new_up，面板 $new_mp"
+  return 0
+}
+
+rollback_ports() {
+  r_auto=$1; r_up=$2; r_mp=$3; r_up_changed=$4
+  stop_manager >/dev/null 2>&1 || true
+  if [ "$r_up_changed" = "1" ]; then stop_upstream >/dev/null 2>&1 || true; fi
+  write_settings "$r_auto" "$r_up" "$r_mp" >/dev/null 2>&1 || true
+  UPSTREAM_PORT=$r_up; MANAGER_PORT=$r_mp
+  sync_listen >/dev/null 2>&1 || true
+  if [ "$r_up_changed" = "1" ]; then start_upstream >/dev/null 2>&1 || true; fi
+  start_manager >/dev/null 2>&1 || true
+  return 0
+}
+
+cmd_admin_info() {
+  users="$DATA_HOST/manager/users.json"
+  pwfile="$DATA_HOST/manager/initial-admin-password.txt"
+  usernames="admin"
+  if [ -f "$users" ]; then
+    parsed=$(sed -n 's/.*"username"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$users" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+    if [ -n "$parsed" ]; then usernames=$parsed; fi
+  fi
+  if [ -s "$pwfile" ]; then
+    pw=$(tr -d '\r\n' < "$pwfile" 2>/dev/null)
+    src=initial
+  elif [ -f "$users" ]; then
+    pw=""
+    src=changed
+  else
+    pw=""
+    src=uninitialized
+  fi
+  printf 'username=%s\npassword=%s\nsource=%s\n' "$usernames" "$pw" "$src"
+  return 0
+}
+
+cmd_logs() {
+  svc=${1:-manager}; lines=${2:-100}
+  case "$lines" in ''|*[!0-9]*) lines=100;; esac
+  [ "$lines" -lt 1 ] 2>/dev/null && lines=100
+  [ "$lines" -gt 500 ] 2>/dev/null && lines=500
+  case "$svc" in
+    upstream) f="$LOG_DIR/wb2api.log";;
+    manager) f="$LOG_DIR/manager.log";;
+    *) err "未知日志: $svc"; return 1;;
+  esac
+  if [ ! -f "$f" ]; then echo "暂无日志"; return 0; fi
+  tail -n "$lines" "$f" 2>/dev/null || echo "暂无日志"
+  return 0
+}
+
+main() {
+  cmd=${1:-status}
+  [ $# -gt 0 ] && shift
+  case "$cmd" in
+    status) cmd_status;;
+    init) cmd_init;;
+    service) cmd_service "${1:-}" "${2:-all}";;
+    set-autostart) cmd_set_autostart "${1:-}";;
+    set-ports) cmd_set_ports "${1:-}" "${2:-}";;
+    admin-info) cmd_admin_info;;
+    logs) cmd_logs "${1:-manager}" "${2:-100}";;
+    *) err "未知命令: $cmd"; return 2;;
+  esac
+}
+
+main "$@"

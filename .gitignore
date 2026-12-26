@@ -1,0 +1,5 @@
+dist/
+work/
+monitor-upstream.log
+node_modules/
+*.log

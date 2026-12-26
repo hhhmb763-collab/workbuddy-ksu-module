@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>WorkBuddy 控制台</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <div>
+      <h1>WorkBuddy</h1>
+      <p class="sub">网关与面板 · KernelSU 模块</p>
+    </div>
+    <span id="version" class="pill">…</span>
+  </header>
+
+  <div id="bridge-warning" class="warn" hidden>
+    请在 KernelSU 管理器的模块 WebUI 中打开本页面，才能控制服务。
+  </div>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>运行状态</h2>
+      <button id="btn-refresh" class="ghost" type="button">刷新</button>
+    </div>
+    <div class="service" data-service="upstream">
+      <div class="svc-info">
+        <span class="dot" id="dot-upstream"></span>
+        <div>
+          <div class="svc-name">网关 <span class="mono">workbuddy2api</span></div>
+          <div class="svc-meta" id="meta-upstream">端口 —</div>
+        </div>
+      </div>
+      <div class="svc-actions">
+        <button type="button" class="mini" data-service="upstream" data-action="start">启动</button>
+        <button type="button" class="mini" data-service="upstream" data-action="stop">停止</button>
+        <button type="button" class="mini" data-service="upstream" data-action="restart">重启</button>
+      </div>
+    </div>
+    <div class="service" data-service="manager">
+      <div class="svc-info">
+        <span class="dot" id="dot-manager"></span>
+        <div>
+          <div class="svc-name">面板 <span class="mono">workbuddy-manager</span></div>
+          <div class="svc-meta" id="meta-manager">端口 —</div>
+        </div>
+      </div>
+      <div class="svc-actions">
+        <button type="button" class="mini" data-service="manager" data-action="start">启动</button>
+        <button type="button" class="mini" data-service="manager" data-action="stop">停止</button>
+        <button type="button" class="mini" data-service="manager" data-action="restart">重启</button>
+      </div>
+    </div>
+    <div class="row actions-row">
+      <button type="button" id="btn-start-all" class="primary">全部启动</button>
+      <button type="button" id="btn-stop-all">全部停止</button>
+      <button type="button" id="btn-open-panel" class="primary">打开面板</button>
+    </div>
+    <p class="hint">面板地址：<a id="panel-link" href="#" target="_blank" rel="noopener">—</a></p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>启动设置</h2>
+    </div>
+    <label class="row switch-row">
+      <span>开机自动启动</span>
+      <span class="switch-wrap">
+        <input id="autostart" type="checkbox" role="switch" aria-label="开机自动启动">
+        <span class="switch-ui"></span>
+      </span>
+    </label>
+    <p class="hint">开启后，模块加载完成会自动启动网关和面板。</p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>端口设置</h2>
+    </div>
+    <div class="ports">
+      <label>网关端口
+        <input id="port-upstream" type="number" inputmode="numeric" min="1" max="65535" step="1" autocomplete="off">
+      </label>
+      <label>面板端口
+        <input id="port-manager" type="number" inputmode="numeric" min="1" max="65535" step="1" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <button type="button" id="btn-save-ports" class="primary">保存并应用</button>
+    </div>
+    <p class="hint">保存后会自动重启对应服务，并检查新端口是否真正生效；失败会自动回滚。</p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>管理员账号</h2>
+      <button type="button" id="btn-toggle-admin" class="ghost" aria-pressed="false">显示</button>
+    </div>
+    <div class="kv"><span>用户名</span><code id="admin-user">—</code></div>
+    <div class="kv"><span>密码</span><code id="admin-pass">••••••••</code></div>
+    <p class="hint" id="admin-hint">点击「显示」查看初始管理员账号；凭据只在本页内存中保留，不写入日志。</p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>日志</h2>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-log="upstream">网关</button>
+        <button type="button" class="tab" data-log="manager">面板</button>
+      </div>
+    </div>
+    <pre id="log-view" class="log">加载中…</pre>
+    <div class="row">
+      <button type="button" id="btn-log-refresh" class="ghost">刷新日志</button>
+      <button type="button" id="btn-log-clear" class="ghost">清空显示</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>版本与更新</h2>
+      <button type="button" id="btn-check-update" class="ghost">检查更新</button>
+    </div>
+    <div class="kv"><span>当前版本</span><code id="current-version">—</code></div>
+    <div class="kv"><span>最新版本</span><code id="latest-version">—</code></div>
+    <p class="hint" id="update-hint">在 KernelSU 管理器中更新模块，配置与账号会保留。</p>
+    <p class="hint"><a id="release-link" href="#" hidden target="_blank" rel="noopener">前往 Release 页面</a></p>
+  </section>
+
+  <footer class="foot">
+    数据目录：<span class="mono">/data/adb/workbuddy</span><br>
+    服务与日志不会上传到第三方；检查更新仅访问 GitHub。
+  </footer>
+</main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

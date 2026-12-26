@@ -1,0 +1,93 @@
+name: Build module (PR checks)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax and metadata checks
+        run: |
+          set -euo pipefail
+          sh -n module/bin/wbctl
+          sh -n module/run/start-wb2api.sh
+          sh -n module/run/stop-wb2api.sh
+          bash -n scripts/build-module.sh
+          bash -n scripts/monitor-upstream.sh
+          node --check module/webroot/app.js
+          python3 - <<'PY'
+          import json, yaml
+          for f in ('upstream.json', 'version.json', 'update.json'):
+              json.load(open(f, encoding='utf-8'))
+          for f in ('.github/workflows/release.yml', '.github/workflows/monitor-upstream.yml'):
+              yaml.safe_load(open(f, encoding='utf-8'))
+          print('metadata, YAML and JSON parse OK')
+          PY
+
+  build:
+    runs-on: ubuntu-24.04
+    needs: static-checks
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read pinned metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          echo "version=$(jq -r .version version.json)" >> "$GITHUB_OUTPUT"
+          echo "code=$(jq -r .versionCode version.json)" >> "$GITHUB_OUTPUT"
+          echo "tag=$(jq -r .tag upstream.json)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(jq -r .sha256 upstream.json)" >> "$GITHUB_OUTPUT"
+          echo "url=$(jq -r .url upstream.json)" >> "$GITHUB_OUTPUT"
+      - name: Download and verify upstream release
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          curl -fsSL "${{ steps.meta.outputs.url }}" -o work/upstream.tar.gz
+          echo "${{ steps.meta.outputs.sha }}  work/upstream.tar.gz" | sha256sum -c -
+          tar -xzf work/upstream.tar.gz -C work
+          SRC="work/workbuddy-manager-${{ steps.meta.outputs.tag }}"
+          test -f "$SRC/server/main.py"
+          test -f "$SRC/web/out/index.html"
+          test -f "$SRC/upstream/go.mod"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.5'
+          cache: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build arm64 Python rootfs
+        run: |
+          set -euo pipefail
+          SRC="work/workbuddy-manager-${{ steps.meta.outputs.tag }}"
+          mkdir -p ci/rootfs-context
+          cp "$SRC/server/requirements.txt" ci/rootfs-context/requirements.txt
+          docker buildx build --platform linux/arm64 --load \
+            -f ci/rootfs.Dockerfile -t wb-rootfs:ci ci/rootfs-context
+          cid=$(docker create --platform linux/arm64 wb-rootfs:ci)
+          docker export "$cid" | gzip -6 > work/rootfs.tar.gz
+          docker rm "$cid" >/dev/null
+          ls -lh work/rootfs.tar.gz
+      - name: Assemble KernelSU module zip
+        env:
+          UPSTREAM_TARBALL: work/upstream.tar.gz
+          UPSTREAM_SHA256: ${{ steps.meta.outputs.sha }}
+          UPSTREAM_TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.code }}
+          ROOTFS_TARBALL: work/rootfs.tar.gz
+          REPO: ${{ github.repository }}
+          WORK_DIR: work/build
+          OUT_DIR: dist
+        run: bash scripts/build-module.sh
+      - name: Upload built module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbuddy-ksu-module
+          path: dist/
+          retention-days: 7
