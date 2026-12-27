@@ -67,6 +67,29 @@
 
 本次未触发云端构建（按要求只提交 PR）；CI 的 zip 清单/权限校验步骤已补充，最终应在合并前跑一次完整 CI。
 
+## 3.2 内网穿透（v0.0.6）
+
+测试环境仍是 `WB_RUNNER=chroot` 的 arm64 rootfs；`/app/cloudflared/cloudflared` 用测试用的假脚本代替真实二进制（按参数输出 Quick Tunnel URL / `Registered tunnel connection`，并故意输出一行 Token 用于验证脱敏），因此**真实 Cloudflare 网络与真实 `cloudflared` 进程未在本机验证**：真实设备需确认 `cloudflared` 能访问 Cloudflare、隧道能建立并访问到面板。
+
+已通过的 CLI 测试：
+
+- `wbctl tunnel-set quick 1 0 "" CLEAR`：写入 `tunnel.env`（`TUNNEL_ENABLED` / `TUNNEL_AUTOSTART` / `TUNNEL_MODE` / `TUNNEL_DOMAIN` / `TUNNEL_TOKEN`），文件权限 0600；
+- 总开关关闭时 `wbctl tunnel-quick` / `tunnel-start` 被拒绝（提示先开启内网穿透）；`tunnel-set ... 0 1 ...` 会同时把自启动清 0 并停止已经运行的隧道；
+- 临时隧道：`wbctl tunnel-quick` 启动假 cloudflared，等待新日志里的 URL（只匹配本次启动后追加的日志，避免误用历史 `trycloudflare.com`），`wbctl status` 返回 `tunnel_running=true`、`tunnel_running_mode=quick`、`tunnel_url`；
+- 命名隧道：`wbctl tunnel-set named 1 0 work.example.com <token>` + `wbctl tunnel-start named`，状态返回 `tunnel_running_mode=named`；Token 经 `/data/run/tunnel.token` 临时文件读取后删除，不出现在 `cloudflared` 命令行参数中（保存时经 `wbctl` 参数传递）；
+- 停止与日志：`wbctl tunnel-stop` 后状态回到未运行；`wbctl logs tunnel` 中的 Token 被替换为 `<redacted>`；`wbctl status` 只返回 `tunnel_token_set` / `tunnel_autostart` / `tunnel_enabled`，不包含 Token 明文；
+- 启动竞态修复：PID 文件晚于日志写入时不再提前判定失败（等待循环会先检查 PID 是否已存在）；只检查本次启动后追加的日志，旧日志里的 `Registered tunnel connection` 不会造成假成功。
+
+WebUI 在 jsdom 中通过 mock `ksu.exec`（把命令交给真实 `wbctl`、用 shell 正确解析单引号）验证：
+
+- 底栏「首页 / 穿透」切换：首页隐藏、穿透页显示，导航按钮 `active`/`aria-current` 正确；
+- 总开关关闭时 `#tunnel-body` 隐藏；打开后显示状态、临时穿透、命名隧道、自启动、日志卡片，并写入 `TUNNEL_ENABLED=1`；
+- 保存 Token + 域名、打开自启动 → `tunnel.env` 对应字段变化；
+- 点击「申请临时穿透」→ 状态显示运行并解析出 `https://fake-quick-ui.trycloudflare.com`；点击停止 → 状态回到未运行；
+- 命名隧道启动 → 状态显示「运行中 · 命名隧道」与绑定域名，Token 输入框在保存后被清空；
+- 穿透日志显示在 `<pre id="tunnel-log">`；
+- 关闭总开关 → 功能区隐藏、`TUNNEL_AUTOSTART=0`、`tunnel_running=false`。
+
 ## 4. 云端与上游监控
 
 - `ci.yml` 在 PR 上执行静态检查 + arm64 rootfs 构建 + 模块 zip 组装并上传 artifact。

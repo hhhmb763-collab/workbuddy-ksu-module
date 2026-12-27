@@ -11,6 +11,7 @@
   var adminShown = false;
   var adminInfo = null;
   var toastTimer = null;
+  var currentPage = 'home';
 
   function $(id) { return document.getElementById(id); }
 
@@ -80,6 +81,78 @@
     if (el.value !== String(value)) el.value = String(value);
   }
 
+  function shQuote(value) {
+    return "'" + String(value == null ? '' : value).replace(/'/g, "'\\''") + "'";
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return fallbackCopy(text); });
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function renderTunnel() {
+    if (!state) return;
+    var running = !!state.tunnel_running;
+    var runMode = state.tunnel_running_mode || '';
+    var feature = !!state.tunnel_enabled;
+    var autostart = !!state.tunnel_autostart;
+    var savedMode = state.tunnel_mode || 'quick';
+    var featureInput = $('tunnel-feature');
+    if (featureInput && document.activeElement !== featureInput) featureInput.checked = feature;
+    var body = $('tunnel-body');
+    if (body) body.hidden = !feature;
+    var dot = $('dot-tunnel');
+    if (dot) dot.className = 'dot' + (running ? ' on' : '');
+    var meta = '未运行';
+    if (running) meta = '运行中 · ' + (runMode === 'named' ? '命名隧道' : '临时隧道');
+    else if (feature && autostart) meta = '未运行 · 已开启自启动';
+    if ($('meta-tunnel')) $('meta-tunnel').textContent = meta;
+    var url = state.tunnel_url || '';
+    var box = $('tunnel-url-box');
+    if (box) {
+      box.hidden = !(running && url);
+      if (running && url) {
+        $('tunnel-url').textContent = url;
+        var open = $('tunnel-open');
+        if (open) { open.href = url; open.hidden = false; }
+      }
+    }
+    var target = 'http://127.0.0.1:' + state.manager_port;
+    if ($('tunnel-target')) $('tunnel-target').textContent = target;
+    if ($('tunnel-domain-port')) $('tunnel-domain-port').textContent = String(state.manager_port);
+    var modeFocused = document.activeElement && document.activeElement.name === 'tunnel-mode';
+    if (!modeFocused) {
+      document.querySelectorAll('input[name="tunnel-mode"]').forEach(function (r) { r.checked = (r.value === savedMode); });
+    }
+    var auto = $('tunnel-autostart');
+    if (auto && document.activeElement !== auto) auto.checked = autostart;
+    setInput('tunnel-domain', state.tunnel_domain || '');
+    var tokenInput = $('tunnel-token');
+    if (tokenInput) tokenInput.placeholder = state.tunnel_token_set ? '已保存 Token（留空保持不变）' : '粘贴 Cloudflare Tunnel Token';
+    var tokenHint = $('tunnel-token-hint');
+    if (tokenHint) tokenHint.textContent = state.tunnel_token_set ? '已保存 Token（仅在本机保存，不回显内容）。' : '尚未保存 Token；Token 只会保存在本机（0600 权限），不会写入日志或在状态接口中回显。';
+    var stop = $('btn-tunnel-stop');
+    if (stop) stop.disabled = !running;
+  }
+
   function renderStatus() {
     if (!state) return;
     $('version').textContent = state.version || '—';
@@ -111,6 +184,7 @@
     var link = $('panel-link');
     link.textContent = url;
     link.href = url;
+    renderTunnel();
   }
 
   function refreshStatus() {
@@ -254,6 +328,146 @@
     });
   }
 
+  function tunnelForm() {
+    var checked = document.querySelector('input[name="tunnel-mode"]:checked');
+    return {
+      mode: checked ? checked.value : 'quick',
+      domain: ($('tunnel-domain').value || '').trim(),
+      token: ($('tunnel-token').value || '').trim(),
+      feature: !!(($('tunnel-feature') || {}).checked),
+      autostart: !!(($('tunnel-autostart') || {}).checked)
+    };
+  }
+
+  function validateTunnelForm(f) {
+    if (f.domain && !/^[A-Za-z0-9.-]+\.[A-Za-z0-9.-]+$/.test(f.domain)) {
+      toast('绑定域名格式不正确，例如 work.example.com', true);
+      return false;
+    }
+    if (f.token && !/^[A-Za-z0-9._+/=-]{16,}$/.test(f.token)) {
+      toast('Tunnel Token 格式不正确', true);
+      return false;
+    }
+    return true;
+  }
+
+  function saveTunnelSettings(tokenOverride, keepInput) {
+    if (busy) return;
+    var f = tunnelForm();
+    if (!validateTunnelForm(f)) return;
+    var tokenArg = tokenOverride !== undefined ? tokenOverride : (f.token || '-');
+    var cmd = 'tunnel-set ' + shQuote(f.mode) + ' ' + shQuote(f.feature ? '1' : '0') + ' ' +
+      shQuote(f.autostart ? '1' : '0') + ' ' + shQuote(f.domain) + ' ' + shQuote(tokenArg);
+    busy = true;
+    toast('正在保存隧道设置…');
+    wbctl(cmd).then(function (out) {
+      toast(lastLine(out) || '隧道设置已保存');
+      if (!keepInput) $('tunnel-token').value = '';
+    }).catch(function (e) {
+      toast('保存失败：' + e.message, true);
+    }).then(function () {
+      busy = false;
+      refreshStatus();
+    });
+  }
+
+  function startQuickTunnel() {
+    if (busy) return;
+    if (!tunnelForm().feature) {
+      toast('请先开启内网穿透', true);
+      return;
+    }
+    busy = true;
+    toast('正在申请临时穿透，请稍候…');
+    wbctl('tunnel-quick').then(function (out) {
+      toast(lastLine(out) || '临时隧道已启动');
+    }).catch(function (e) {
+      toast('申请失败：' + e.message, true);
+    }).then(function () {
+      busy = false;
+      refreshStatus();
+      loadTunnelLog();
+    });
+  }
+
+  function startNamedTunnel() {
+    if (busy) return;
+    var f = tunnelForm();
+    if (!validateTunnelForm(f)) return;
+    if (!f.feature) {
+      toast('请先开启内网穿透', true);
+      return;
+    }
+    if (!f.token && !(state && state.tunnel_token_set)) {
+      toast('请先填写 Tunnel Token', true);
+      return;
+    }
+    var tokenArg = f.token || '-';
+    busy = true;
+    toast('正在保存并启动命名隧道…');
+    wbctl('tunnel-set ' + shQuote('named') + ' ' + shQuote('1') + ' ' +
+        shQuote(f.autostart ? '1' : '0') + ' ' + shQuote(f.domain) + ' ' + shQuote(tokenArg))
+      .then(function () {
+        $('tunnel-token').value = '';
+        return wbctl('tunnel-start named');
+      })
+      .then(function (out) {
+        toast(lastLine(out) || '命名隧道已启动');
+      })
+      .catch(function (e) {
+        toast('启动失败：' + e.message, true);
+      })
+      .then(function () {
+        busy = false;
+        refreshStatus();
+        loadTunnelLog();
+      });
+  }
+
+  function stopTunnel() {
+    if (busy) return;
+    busy = true;
+    toast('正在停止穿透…');
+    wbctl('tunnel-stop').then(function (out) {
+      toast(lastLine(out) || '隧道已停止');
+    }).catch(function (e) {
+      toast('停止失败：' + e.message, true);
+    }).then(function () {
+      busy = false;
+      refreshStatus();
+      loadTunnelLog();
+    });
+  }
+
+  function loadTunnelLog() {
+    if (!hasBridge()) { $('tunnel-log').textContent = '请在 KernelSU WebUI 中打开'; return; }
+    wbctl('logs tunnel 200').then(function (out) {
+      var pre = $('tunnel-log');
+      pre.textContent = out || '暂无日志';
+      pre.scrollTop = pre.scrollHeight;
+    }).catch(function (e) {
+      $('tunnel-log').textContent = '读取穿透日志失败：' + e.message;
+    });
+  }
+
+  function showPage(page) {
+    currentPage = page;
+    ['home', 'tunnel'].forEach(function (p) {
+      var el = $('page-' + p);
+      if (el) el.hidden = (p !== page);
+    });
+    document.querySelectorAll('.nav-btn').forEach(function (btn) {
+      var on = btn.getAttribute('data-page') === page;
+      btn.classList.toggle('active', on);
+      if (on) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current');
+    });
+    if (page === 'tunnel') {
+      refreshStatus();
+      loadTunnelLog();
+    }
+    if (window.scrollTo) window.scrollTo(0, 0);
+  }
+
   function parseVersionCode(tag) {
     var m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(tag || ''));
     if (!m) return 0;
@@ -358,11 +572,51 @@
     $('btn-log-clear').addEventListener('click', function () { $('log-view').textContent = ''; });
     $('btn-check-update').addEventListener('click', checkUpdate);
 
+    document.querySelectorAll('.nav-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () { showPage(btn.getAttribute('data-page')); });
+    });
+    $('btn-tunnel-refresh').addEventListener('click', function () { refreshStatus(); loadTunnelLog(); });
+    $('btn-tunnel-stop').addEventListener('click', stopTunnel);
+    $('btn-tunnel-quick').addEventListener('click', startQuickTunnel);
+    $('btn-tunnel-save').addEventListener('click', function () {
+      var f = tunnelForm();
+      if (!validateTunnelForm(f)) return;
+      saveTunnelSettings(f.token || '-', false);
+    });
+    $('btn-tunnel-start').addEventListener('click', startNamedTunnel);
+    $('btn-tunnel-clear-token').addEventListener('click', function () {
+      saveTunnelSettings('CLEAR', false);
+    });
+    $('btn-toggle-token').addEventListener('click', function () {
+      var input = $('tunnel-token');
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      $('btn-toggle-token').textContent = show ? '隐藏' : '显示';
+      $('btn-toggle-token').setAttribute('aria-pressed', show ? 'true' : 'false');
+    });
+    $('tunnel-feature').addEventListener('change', function () {
+      saveTunnelSettings('-', true);
+    });
+    $('tunnel-autostart').addEventListener('change', function () {
+      saveTunnelSettings('-', true);
+    });
+    $('btn-tunnel-log-refresh').addEventListener('click', loadTunnelLog);
+    $('btn-copy-tunnel').addEventListener('click', function () {
+      var url = $('tunnel-url').textContent;
+      if (!url || url === '—') { toast('还没有公网地址', true); return; }
+      copyText(url).then(function (ok) {
+        toast(ok ? '公网地址已复制' : '复制失败，请长按地址手动复制', !ok);
+      });
+    });
+
     refreshStatus().then(function (s) {
       if (s) loadLog();
     });
     setInterval(function () {
-      if (!busy && !document.hidden) refreshStatus();
+      if (!busy && !document.hidden) {
+        refreshStatus();
+        if (currentPage === 'tunnel') loadTunnelLog();
+      }
     }, 15000);
   }
 

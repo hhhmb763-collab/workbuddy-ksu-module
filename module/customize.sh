@@ -35,7 +35,7 @@ chmod 755 "$MODPATH"/payload/upstream/wb2api "$MODPATH"/payload/upstream/signin_
   "$MODPATH"/payload/upstream/login "$MODPATH"/payload/upstream/credit \
   "$MODPATH"/payload/upstream/trial_bin "$MODPATH"/payload/upstream/activity_bin \
   "$MODPATH"/payload/upstream/*.sh 2>/dev/null
-chmod 755 "$MODPATH"/payload/upstream/scripts/*.py 2>/dev/null
+chmod 755 "$MODPATH"/payload/upstream/scripts/*.py "$MODPATH"/payload/cloudflared/cloudflared 2>/dev/null
 
 set_perm "$MODPATH/bin/proot" 0 0 0755
 set_perm "$MODPATH/libexec/proot/loader" 0 0 0755
@@ -48,6 +48,7 @@ set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/emulated-soft-reboot.sh" 0 0 0755
 set_perm "$MODPATH/hotinstall.sh" 0 0 0755
 set_perm "$MODPATH/hotinstall-bg.sh" 0 0 0755
+set_perm "$MODPATH/payload/cloudflared/cloudflared" 0 0 0755
 for f in "$MODPATH"/payload/upstream/wb2api "$MODPATH"/payload/upstream/signin_bin \
          "$MODPATH"/payload/upstream/login "$MODPATH"/payload/upstream/credit \
          "$MODPATH"/payload/upstream/trial_bin "$MODPATH"/payload/upstream/activity_bin \

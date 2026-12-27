@@ -13,13 +13,14 @@ REQUIRED = {
     'defaults/upstream-config.json', 'payload/run/start-wb2api.sh',
     'payload/run/stop-wb2api.sh', 'payload/manager/server/main.py',
     'payload/manager/web/out/index.html', 'payload/upstream/wb2api',
+    'payload/cloudflared/cloudflared',
     'THIRD_PARTY.md', 'licenses/GPL-2.0.txt', 'licenses/LGPL-3.0.txt',
 }
 EXECUTABLES = [
     'bin/proot', 'bin/wbctl', 'bin/wbwatch.sh', 'bin/wbhostd.sh',
     'libexec/proot/loader', 'service.sh', 'action.sh', 'uninstall.sh',
     'emulated-soft-reboot.sh', 'hotinstall.sh', 'hotinstall-bg.sh',
-    'payload/run/start-wb2api.sh', 'payload/run/stop-wb2api.sh',
+    'payload/run/start-wb2api.sh', 'payload/run/stop-wb2api.sh', 'payload/cloudflared/cloudflared',
     'payload/upstream/wb2api', 'payload/upstream/login',
     'payload/upstream/signin_bin', 'payload/upstream/credit',
     'payload/upstream/trial_bin', 'payload/upstream/activity_bin',

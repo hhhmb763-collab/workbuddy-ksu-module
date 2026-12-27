@@ -77,6 +77,29 @@ jobs:
           path: work/rootfs.tar.gz
           key: rootfs-${{ runner.os }}-${{ steps.meta.outputs.sha }}-${{ hashFiles('ci/rootfs.Dockerfile') }}
 
+      - name: Cache cloudflared binary
+        if: steps.release-check.outputs.skip_build != 'true'
+        id: cache-cloudflared
+        uses: actions/cache@v4
+        with:
+          path: work/cloudflared
+          key: cloudflared-${{ hashFiles('cloudflared.json') }}
+
+      - name: Download cloudflared
+        if: steps.release-check.outputs.skip_build != 'true' && steps.cache-cloudflared.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          url=$(jq -r .url cloudflared.json)
+          curl -fsSL "$url" -o work/cloudflared
+
+      - name: Verify cloudflared (always, cache hits included)
+        if: steps.release-check.outputs.skip_build != 'true'
+        run: |
+          set -euo pipefail
+          sha=$(jq -r .sha256 cloudflared.json)
+          echo "$sha  work/cloudflared" | sha256sum -c -
+          chmod 755 work/cloudflared
+
       - name: Cache Go modules and build cache
         if: steps.release-check.outputs.skip_build != 'true'
         uses: actions/cache@v4
@@ -153,6 +176,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           VERSION_CODE: ${{ steps.meta.outputs.code }}
           ROOTFS_TARBALL: work/rootfs.tar.gz
+          CLOUDFLARED_BIN: work/cloudflared
           REPO: ${{ github.repository }}
           WORK_DIR: work/build
           OUT_DIR: dist

@@ -7,7 +7,7 @@
 set -euo pipefail
 
 : "${UPSTREAM_TARBALL:?}" "${UPSTREAM_SHA256:?}" "${UPSTREAM_TAG:?}" \
-  "${VERSION:?}" "${VERSION_CODE:?}" "${ROOTFS_TARBALL:?}" "${REPO:?}"
+  "${VERSION:?}" "${VERSION_CODE:?}" "${ROOTFS_TARBALL:?}" "${REPO:?}" "${CLOUDFLARED_BIN:?}"
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 abspath() {
@@ -20,6 +20,8 @@ OUT_DIR=$(abspath "${OUT_DIR:-$ROOT/dist}")
 if [ -n "${WORK_DIR:-}" ]; then WORK=$(abspath "$WORK_DIR"); else WORK=$(mktemp -d); fi
 UPSTREAM_TARBALL=$(abspath "$UPSTREAM_TARBALL")
 ROOTFS_TARBALL=$(abspath "$ROOTFS_TARBALL")
+CLOUDFLARED_BIN=$(abspath "$CLOUDFLARED_BIN")
+[ -f "$CLOUDFLARED_BIN" ] || { echo "cloudflared binary missing: $CLOUDFLARED_BIN" >&2; exit 1; }
 mkdir -p "$WORK" "$OUT_DIR"
 
 cleanup() { [ -n "${KEEP_WORK:-}" ] || rm -rf "$WORK"; }
@@ -63,7 +65,7 @@ cp -a "$ROOT/module/." "$MROOT/"
 rm -f "$MROOT/module.prop.in"
 rm -rf "$MROOT/run" "$MROOT/defaults"
 
-mkdir -p "$MROOT/defaults" "$MROOT/payload/manager" "$MROOT/payload/upstream" "$MROOT/payload/run"
+mkdir -p "$MROOT/defaults" "$MROOT/payload/manager" "$MROOT/payload/upstream" "$MROOT/payload/run" "$MROOT/payload/cloudflared"
 cp -a "$ROOT/module/run/." "$MROOT/payload/run/"
 chmod 755 "$MROOT/payload/run"/*.sh
 
@@ -103,6 +105,10 @@ cfg.setdefault('admin', {})['enabled'] = True
 json.dump(cfg, open(dst, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
 open(dst, 'a', encoding='utf-8').write('\n')
 PY
+
+mkdir -p "$MROOT/payload/cloudflared"
+cp "$CLOUDFLARED_BIN" "$MROOT/payload/cloudflared/cloudflared"
+chmod 755 "$MROOT/payload/cloudflared/cloudflared"
 
 cp "$ROOTFS_TARBALL" "$MROOT/rootfs.tar.gz"
 
