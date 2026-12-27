@@ -20,9 +20,10 @@
 | 面板 | `payload/manager/` | workbuddy-manager 的 `server/` 与构建好的 `web/out/` |
 | Python 运行环境 | `rootfs/` | Ubuntu 24.04 arm64 最小 rootfs + Python 3.12 + requirements.txt |
 | 启动器 | `bin/proot` + `lib/` + `libexec/proot/loader` | Termux proot、loader 与依赖库，负责在没有 systemd 的 Android 上运行 rootfs（`wbctl` 导出 `PROOT_LOADER`） |
+| 内网穿透 | `payload/cloudflared/cloudflared` | Cloudflare 官方 arm64 `cloudflared`（版本与 SHA-256 固定于 `cloudflared.json`，构建时下载校验；仅暴露面板端口） |
 | 热安装 | `hotinstall.sh` + `customize.sh` | 通过 KernelSU Hot Install 请求，安装/更新后后台热重启服务 |
-| 控制脚本 | `bin/wbctl` | 自启动、端口、启停、状态、日志、管理员信息 |
-| WebUI | `webroot/` | KernelSU Manager 打开的移动端控制台 |
+| 控制脚本 | `bin/wbctl` | 自启动、端口、启停、状态、日志、管理员信息、隧道设置与启停 |
+| WebUI | `webroot/` | KernelSU Manager 打开的移动端控制台（底栏：首页 / 穿透） |
 
 服务通过 proot 运行；监听 `127.0.0.1:<端口>`，不对外网卡暴露。面板和网关共享 `/data/adb/workbuddy` 下的持久数据。
 
@@ -52,6 +53,8 @@
 - 需要网络访问（面板/网关访问上游、检查更新）
 
 ## 三、WebUI 功能
+
+WebUI 使用固定底栏在「首页」与「穿透」之间切换：首页管理模块本身的服务与设置，穿透页管理 Cloudflare Tunnel。
 
 ### 1. 自启动开关
 
@@ -84,7 +87,32 @@
 
 再次点击「隐藏」会立即清掉 DOM 中的密码文本并从页面内存中移除。
 
-### 4. 其它功能
+### 4. 内网穿透（穿透页）
+
+穿透页顶部的「开启内网穿透」总开关决定下方功能是否可用：
+
+- 关闭时立即停止正在运行的 `cloudflared`，并隐藏状态、临时穿透、命名隧道、自启动与日志卡片；
+- 关闭时同时清除自启动标记，重新打开后不会自动启动隧道，需要手动选择临时穿透或命名隧道；
+- 配置（模式、域名、Token）仍保存在本机；Token 不会被读回，只能覆盖或清除。
+
+开启后可使用两种模式：
+
+| 模式 | 说明 |
+|---|---|
+| 临时穿透（Quick Tunnel） | 点击「申请临时穿透」直接向 Cloudflare 申请随机 `https://*.trycloudflare.com` 地址，无需账号或域名，每次重启地址都会变化；适合临时远程访问。 |
+| 命名隧道（Named Tunnel） | 在 Cloudflare Zero Trust → Networks → Tunnels 创建隧道，Public Hostname 指向 `http://127.0.0.1:<面板端口>`，把 Tunnel Token 粘贴到设置中并填写绑定域名，再点「保存设置」/「启动命名隧道」。 |
+
+命令行等价操作：`wbctl tunnel-set <quick|named> <0|1> <0|1> <domain> [token|-|CLEAR]`、`wbctl tunnel-start [quick|named]`、`wbctl tunnel-quick`、`wbctl tunnel-stop`、`wbctl logs tunnel [行数]`。
+
+其它行为：
+
+- **状态**：每 15 秒刷新，显示 `cloudflared` 是否运行、运行模式，公网地址支持一键复制并在浏览器打开；
+- **自启动**：独立的开关，和总开关同时开启时，模块服务启动/重启或手机重启后会按所选模式自动拉起隧道（命名隧道需要已保存 Token）；
+- **日志**：显示 `/data/adb/workbuddy/logs/tunnel.log` 最近 200 行，日志中的 Token 会被替换为 `<redacted>`，支持手动刷新；
+- **安全**：穿透只转发面板 `http://127.0.0.1:<面板端口>`，网关端口不会暴露；命名隧道的 Token 通过 0600 的临时文件传给进程后立即删除，不写入命令行、日志与状态 JSON；配置文件 `/data/adb/workbuddy/tunnel.env` 权限为 0600；
+- **停用**：点击「停止」或关闭总开关都会结束对应进程；`wbctl service stop all` / `restart all` 也会同时停止隧道（`restart all` 在总开关与自启动都开启时重新拉起）。
+
+### 5. 其它功能
 
 - **运行状态**：每 15 秒刷新，显示网关/面板的 PID、端口、是否在监听。状态来自 `wbctl status`。
 - **启动 / 停止 / 重启**：每个服务单独操作，也可「全部启动/全部停止」。
@@ -100,6 +128,7 @@
 ```
 /data/adb/workbuddy/
 ├── settings.env                 # AUTOSTART / UPSTREAM_PORT / MANAGER_PORT（0600）
+├── tunnel.env                   # TUNNEL_ENABLED / TUNNEL_AUTOSTART / TUNNEL_MODE / TUNNEL_DOMAIN / TUNNEL_TOKEN（0600）
 ├── runtime.env                  # 启动时生成的 WB_* 环境（0600）
 ├── resolv.conf / hosts          # 从 Android 网络生成，bind 进 rootfs
 ├── upstream/config.json         # 上游配置，api_key 首次随机生成（0600）
@@ -109,14 +138,15 @@
 │   ├── manager.db               # 面板数据库
 │   ├── users.json               # 管理用户与密码哈希（0600）
 │   └── initial-admin-password.txt
-├── logs/                        # manager.log / wb2api.log / module.log ...
-├── run/                         # PID 文件
+├── logs/                        # manager.log / wb2api.log / module.log / tunnel.log ...
+├── run/                         # PID 文件（含 tunnel.pid / tunnel.mode）
 └── backups/                     # 预留
 ```
 
 - 升级模块时只替换模块目录（代码、rootfs、二进制）；`/data/adb/workbuddy` 原样保留。
 - 卸载模块不会删除 `/data/adb/workbuddy`；重新安装后配置和账号仍在。
 - 所有含凭据的文件都在 `0700` 目录、`0600` 文件权限下创建（`umask 077`）。
+- Tunnel Token 只保存在 `tunnel.env`（0600），临时传给 `cloudflared` 的 `/data/run/tunnel.token` 文件在读取后立即删除；状态 JSON 只返回 `tunnel_token_set`，日志读取会把 Token 替换为 `<redacted>`。
 - WebUI 不会把密码/密钥写入日志；`module.log` 只记录启停与错误。Rootfs 的 `/etc/resolv.conf`、`/etc/hosts` 由 proot 在启动时绑定，不包含设备私密信息。
 - 管理员仍建议首次登录后在面板「设置 → 管理用户」修改密码；面板自带接口密钥管理。
 - 面板自带的「一键更新 / 系统更新」在模块形态下已禁用：组装时排除了 `server/deploy/update.py`，请只通过 KernelSU Manager 更新模块，避免面板改写模块内代码。面板里对应的更新入口会提示不可用。
@@ -137,9 +167,10 @@
   1. 下载 `upstream.json` 中固定的 `ithtelab/workbuddy-manager` Release 资产，并校验 `sha256`；
   2. 用 Go 1.22.5 交叉编译 arm64 的 `wb2api/signin_bin/login/credit/trial_bin/activity_bin`；
   3. 用 QEMU + buildx 在 amd64 runner 上构建 arm64 Ubuntu rootfs（`ci/rootfs.Dockerfile`，自动 `pip install -r server/requirements.txt`），导出 `rootfs.tar.gz`；
-  4. 组装模块：`server/`、`web/out/`、上游二进制与脚本、WebUI、`module.prop`、`update.json`；用 `scripts/pack-module.py`（Python zipfile）打包，`module.prop` 放首位，`rootfs.tar.gz` 以 stored 方式写入，避免 Info-ZIP 额外字段/二次压缩导致 KernelSU 解压失败；
-  5. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
-  6. 把本次的 `update.json` 提交回 `main`，供 `releases/latest/download/update.json` 和仓库内文件保持一致。
+  4. 按 `cloudflared.json` 下载 Cloudflare 官方 `cloudflared-linux-arm64` 并校验 SHA-256；
+  5. 组装模块：`server/`、`web/out/`、上游二进制与脚本、WebUI、`cloudflared`、`module.prop`、`update.json`；用 `scripts/pack-module.py`（Python zipfile）打包，`module.prop` 放首位，`rootfs.tar.gz` 以 stored 方式写入，避免 Info-ZIP 额外字段/二次压缩导致 KernelSU 解压失败；
+  6. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
+  7. 把本次的 `update.json` 提交回 `main`，供 `releases/latest/download/update.json` 和仓库内文件保持一致。
 
 构建缓存（CI 与 Release 共用）：
 
@@ -147,6 +178,7 @@
 - arm64 Python rootfs 按上游 sha256 + `ci/rootfs.Dockerfile` 哈希缓存为 `work/rootfs.tar.gz`，命中后跳过 Docker/QEMU 构建与 apt/pip 下载；
 - Docker buildx 层使用 GitHub Actions 缓存（`type=gha`），rootfs 需要重建时复用 apt/pip 层；
 - Go 模块与 build cache 按上游 sha256 缓存；
+- cloudflared 二进制按 `cloudflared.json` 的版本与 sha256 缓存；
 - Rust 工具链、cargo registry/git 与校验程序 target 按 `Cargo.toml` 哈希缓存。
 
 缓存过期或依赖变化时会自动回退到下载/重建，不影响正确性。
@@ -212,6 +244,9 @@ FORCE_REVISION=1 GH_TOKEN=*** scripts/monitor-upstream.sh
 | 账号登录不上 | 在 WebUI「管理员账号 → 显示」读取初始密码；改过密码则用改后的密码 |
 | 无法解析域名 | 模块从 Android 网络属性/`dumpsys connectivity` 提取 DNS，失败时回退 `223.5.5.5/119.29.29.29/8.8.8.8`；可在 `settings.env` 旁手动编辑 `resolv.conf`（会被下次启动覆盖）或设置环境变量 `WB_DNS_SERVERS`（调试用） |
 | 更新后服务没变 | 模块更新需要重启；WebUI 中手动「全部重启」也可立即生效 |
+| 开启内网穿透后申请临时地址失败 | 查看「穿透 → 穿透日志」；确认设备能访问 Cloudflare，或稍后重试（临时隧道依赖 `trycloudflare.com` 分配） |
+| 命名隧道启动失败 | 确认已保存 Tunnel Token、Cloudflare 后台 Public Hostname 指向 `http://127.0.0.1:<面板端口>`，并查看穿透日志 |
+| 关闭开启内网穿透后无法启动隧道 | 总开关关闭时 `wbctl` 会拒绝启动隧道（避免误开）；请重新打开总开关后再手动启动 |
 | 想完全重置数据 | 停止服务后删除 `/data/adb/workbuddy`（会丢失账号、密钥、面板数据，操作前先备份） |
 
 日志位置：
@@ -219,6 +254,7 @@ FORCE_REVISION=1 GH_TOKEN=*** scripts/monitor-upstream.sh
 - 模块控制日志：`/data/adb/workbuddy/logs/module.log`
 - 面板：`/data/adb/workbuddy/logs/manager.log`
 - 网关：`/data/adb/workbuddy/logs/wb2api.log`、`wb2api-chat.log`
+- 穿透：`/data/adb/workbuddy/logs/tunnel.log`
 
 ## 八、本地验证与开发
 
@@ -238,6 +274,8 @@ node --check module/webroot/app.js
 - 保存自启动、修改端口、新端口真实监听、重启后端口保持；
 - 模块构建脚本与 `update.json` 结构；
 - WebUI 在 jsdom 中通过 mock `ksu.exec` 驱动的点击流程（自启动开关、端口保存、管理员显示/隐藏、日志、服务启停）。
+- 内网穿透：用假 `cloudflared` 模拟临时/命名隧道，验证主开关与自启动语义、Token/域名保存、状态 JSON、日志脱敏、`service` 联动；
+- WebUI 在 jsdom 中验证底栏切换、主开关隐藏/显示功能区、自启动保存、临时/命名启动、公网地址与日志。
 
 > 真实 KernelSU 设备测试：KernelSU 需要 arm64 真机刷入，本仓库的普通开发环境无法代替设备验证；CI 在 GitHub Actions 上执行 arm64 交叉编译与根文件系统构建。
 
@@ -265,6 +303,8 @@ scripts/
   verify-zip.py            # 模块 zip 清单/权限/CRC 校验（CI 与 release 共用）
   monitor-upstream.sh      # 上游监控 + 发布触发
 docs/TEST_REPORT.md        # 本地验证记录
+cloudflared.json           # cloudflared 版本、资产名、下载地址与 SHA-256
+licenses/                  # 第三方许可证全文（GPL/LGPL/BSD/Apache-2.0）
 upstream.json              # 当前固定的上游版本与 sha256
 version.json               # 当前模块版本与 versionCode
 update.json                # KernelSU 更新清单（Release 资产的一份同步副本）

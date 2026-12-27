@@ -64,6 +64,19 @@ while true; do
           out=$(WB_AGENT_DIRECT=1 sh "$WB" service "$_act" all 2>&1); rc=$? ;;
         watcher-start)
           out=$(WB_AGENT_DIRECT=1 sh "$WB" watcher-start 2>&1); rc=$? ;;
+        tunnel-start|tunnel-quick|tunnel-stop)
+          set -- $action
+          _cmd=$1; shift
+          case "$*" in
+            '') out=$(WB_AGENT_DIRECT=1 sh "$WB" "$_cmd" 2>&1); rc=$? ;;
+            quick|named)
+              if [ "$_cmd" = "tunnel-start" ]; then
+                out=$(WB_AGENT_DIRECT=1 sh "$WB" "$_cmd" "$1" 2>&1); rc=$?
+              else
+                out="invalid tunnel request"; rc=1
+              fi ;;
+            *) out="invalid tunnel request"; rc=1 ;;
+          esac ;;
         "set-ports "*)
           set -- $action
           case "${2:-}" in ''|*[!0-9]*) out="invalid set-ports request";; *)

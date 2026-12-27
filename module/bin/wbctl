@@ -22,6 +22,10 @@ UPSTREAM_PID="$RUN_DIR/wb2api.pid"
 MANAGER_PID="$RUN_DIR/manager.pid"
 WATCHER_PID="$RUN_DIR/watcher.pid"
 AGENT_PID="$RUN_DIR/agent.pid"
+TUNNEL_PID="$RUN_DIR/tunnel.pid"
+TUNNEL_MODE_FILE="$RUN_DIR/tunnel.mode"
+TUNNEL_TOKEN_TMP="$RUN_DIR/tunnel.token"
+TUNNEL_CONFIG="$DATA_HOST/tunnel.env"
 LOCK_DIR="$RUN_DIR/.ctl.lock"
 PROOT_LOADER=${PROOT_LOADER:-$MODDIR/libexec/proot/loader}
 export PROOT_LOADER
@@ -104,6 +108,51 @@ write_settings() {
   chmod 600 "$tmp" 2>/dev/null || true
   mv "$tmp" "$SETTINGS" || { rm -f "$tmp"; return 1; }
   return 0
+}
+
+valid_token() {
+  case "${1:-}" in ''|*[!A-Za-z0-9._+/=-]*) return 1;; esac
+  [ "${#1}" -ge 16 ] && [ "${#1}" -le 4096 ]
+}
+
+valid_domain() {
+  case "${1:-}" in ''|*[!A-Za-z0-9.-]*|.*|*..*|*.) return 1;; esac
+  case "$1" in *.*) return 0;; *) return 1;; esac
+}
+
+read_tunnel_config() {
+  TUNNEL_MODE=quick
+  TUNNEL_ENABLED=0
+  TUNNEL_AUTOSTART=0
+  TUNNEL_DOMAIN=""
+  TUNNEL_TOKEN=""
+  if [ -f "$TUNNEL_CONFIG" ]; then
+    _v=$(sed -n 's/^TUNNEL_MODE=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    case "$_v" in quick|named) TUNNEL_MODE=$_v;; esac
+    _v=$(sed -n 's/^TUNNEL_ENABLED=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    case "$_v" in 0|1) TUNNEL_ENABLED=$_v;; esac
+    _v=$(sed -n 's/^TUNNEL_AUTOSTART=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    case "$_v" in 0|1) TUNNEL_AUTOSTART=$_v;; esac
+    _v=$(sed -n 's/^TUNNEL_DOMAIN=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    if valid_domain "$_v"; then TUNNEL_DOMAIN=$_v; fi
+    _v=$(sed -n 's/^TUNNEL_TOKEN=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    if valid_token "$_v"; then TUNNEL_TOKEN=$_v; fi
+  fi
+}
+
+write_tunnel_config() {
+  _mode=$1; _enabled=$2; _autostart=$3; _domain=$4; _token=$5
+  _tmp="$DATA_HOST/.tunnel.$$"
+  printf 'TUNNEL_MODE=%s\nTUNNEL_ENABLED=%s\nTUNNEL_AUTOSTART=%s\nTUNNEL_DOMAIN=%s\nTUNNEL_TOKEN=%s\n' \
+    "$_mode" "$_enabled" "$_autostart" "$_domain" "$_token" > "$_tmp" || return 1
+  chmod 600 "$_tmp" 2>/dev/null || true
+  mv "$_tmp" "$TUNNEL_CONFIG" || { rm -f "$_tmp"; return 1; }
+  return 0
+}
+
+tunnel_url_from_log() {
+  [ -f "$LOG_DIR/tunnel.log" ] || return 0
+  grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG_DIR/tunnel.log" 2>/dev/null | tail -n 1
 }
 
 ensure_upstream_config() {
@@ -215,6 +264,7 @@ pid_matches() {
     manager) case "$_pm_cmd" in *uvicorn*server.main:app*) return 0;; esac ;;
     watcher) case "$_pm_cmd" in *wbwatch.sh*) return 0;; esac ;;
     agent) case "$_pm_cmd" in *wbhostd.sh*) return 0;; esac ;;
+    tunnel) case "$_pm_cmd" in *cloudflared*) return 0;; esac ;;
   esac
   return 1
 }
@@ -279,7 +329,7 @@ stop_by_pidfile() {
 trim_logs() {
   # copytruncate: keep the same inode so running services keep writing to the
   # visible log file (mv would orphan their open fd into a deleted file).
-  for _tl in "$LOG_DIR/manager.log" "$LOG_DIR/wb2api.log" "$LOG_DIR/wb2api-chat.log" "$LOG_DIR/service.log" "$LOG_DIR/module.log" "$LOG_DIR/hotinstall.log" "$LOG_DIR/watcher.log"; do
+  for _tl in "$LOG_DIR/manager.log" "$LOG_DIR/wb2api.log" "$LOG_DIR/wb2api-chat.log" "$LOG_DIR/service.log" "$LOG_DIR/module.log" "$LOG_DIR/hotinstall.log" "$LOG_DIR/watcher.log" "$LOG_DIR/tunnel.log"; do
     [ -f "$_tl" ] || continue
     _sz=$(wc -c < "$_tl" 2>/dev/null | tr -d ' ')
     [ -n "$_sz" ] || continue
@@ -487,6 +537,108 @@ stop_manager() {
   return 0
 }
 
+start_tunnel() {
+  _st_mode=${1:-}
+  init_dirs || return 1
+  read_settings
+  read_tunnel_config
+  if [ "$TUNNEL_ENABLED" != "1" ]; then
+    err "内网穿透功能未开启，请先在穿透页打开开关"
+    return 1
+  fi
+  [ -n "$_st_mode" ] || _st_mode=$TUNNEL_MODE
+  case "$_st_mode" in quick|named) ;; *) err "隧道模式必须是 quick 或 named"; return 1;; esac
+  if [ "$_st_mode" = named ] && [ -z "$TUNNEL_TOKEN" ]; then
+    err "命名隧道需要先保存 Tunnel Token"
+    return 1
+  fi
+  if service_running "$TUNNEL_PID" tunnel; then
+    _cur_mode=$(cat "$TUNNEL_MODE_FILE" 2>/dev/null)
+    if [ "$_cur_mode" = "$_st_mode" ]; then
+      echo "隧道已在运行（$_st_mode）"
+      return 0
+    fi
+    stop_by_pidfile "$TUNNEL_PID" tunnel
+    rm -f "$TUNNEL_MODE_FILE"
+  fi
+  rm -f "$TUNNEL_PID"
+  if [ "$RUNNER" = "chroot" ]; then
+    _cf="$ROOTFS/app/cloudflared/cloudflared"
+  else
+    _cf="$PAYLOAD/cloudflared/cloudflared"
+  fi
+  [ -x "$_cf" ] || { err "缺少 cloudflared 二进制"; return 1; }
+  write_network_files || { err "无法生成 DNS/hosts 配置"; return 1; }
+  trim_logs
+  printf '%s [tunnel] starting mode=%s target=http://127.0.0.1:%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "$_st_mode" "$MANAGER_PORT" >> "$LOG_DIR/tunnel.log"
+  # Only inspect lines written by this start; the log intentionally keeps
+  # earlier sessions for troubleshooting.
+  _log_off=$(wc -c < "$LOG_DIR/tunnel.log" 2>/dev/null | tr -d ' ')
+  [ -n "$_log_off" ] || _log_off=0
+  if [ "$_st_mode" = named ]; then
+    printf '%s\n' "$TUNNEL_TOKEN" > "$TUNNEL_TOKEN_TMP" || { err "无法写入临时 Token"; return 1; }
+    chmod 600 "$TUNNEL_TOKEN_TMP" 2>/dev/null || true
+    inner='set -e; TOKEN=$(cat /data/run/tunnel.token 2>/dev/null); rm -f /data/run/tunnel.token; export TUNNEL_TOKEN="$TOKEN"; exec /app/cloudflared/cloudflared tunnel --no-autoupdate run'
+  else
+    rm -f "$TUNNEL_TOKEN_TMP"
+    inner="exec /app/cloudflared/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$MANAGER_PORT"
+  fi
+  log "start tunnel mode=$_st_mode"
+  if [ "$RUNNER" = "chroot" ]; then
+    launch_detached "$TUNNEL_PID" "$LOG_DIR/tunnel.log" "$LOG_DIR/tunnel.log" \
+      "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" \
+      /bin/bash -c "$inner"
+  else
+    launch_detached "$TUNNEL_PID" "$LOG_DIR/tunnel.log" "$LOG_DIR/tunnel.log" \
+      "$PROOT_BIN" --kill-on-exit -0 -r "$ROOTFS" \
+      -b /dev -b /proc -b /sys \
+      -b "$PAYLOAD/manager:/app/manager" -b "$PAYLOAD/upstream:/app/upstream" -b "$PAYLOAD/run:/app/run" \
+      -b "$PAYLOAD/cloudflared:/app/cloudflared" \
+      -b "$DATA_HOST:/data" -b "$DATA_HOST/resolv.conf:/etc/resolv.conf" -b "$DATA_HOST/hosts:/etc/hosts" \
+      -w /app/cloudflared /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" \
+      /bin/bash -c "$inner"
+  fi
+  i=0; _ok=0
+  while [ "$i" -lt 30 ]; do
+    if [ -f "$TUNNEL_PID" ] && ! service_running "$TUNNEL_PID" tunnel; then break; fi
+    _new_log=$(tail -c +$((_log_off + 1)) "$LOG_DIR/tunnel.log" 2>/dev/null)
+    if [ "$_st_mode" = quick ]; then
+      printf '%s\n' "$_new_log" | grep -qE 'https://[a-z0-9-]+\.trycloudflare\.com' && { _ok=1; break; }
+    else
+      printf '%s\n' "$_new_log" | grep -q 'Registered tunnel connection' && { _ok=1; break; }
+    fi
+    sleep 1; i=$((i + 1))
+  done
+  rm -f "$TUNNEL_TOKEN_TMP"
+  if [ "$_ok" = "1" ] && ! service_running "$TUNNEL_PID" tunnel; then _ok=0; fi
+  if [ "$_ok" != "1" ]; then
+    err "隧道启动失败。$(tail_log_hint "$LOG_DIR/tunnel.log")"
+    stop_by_pidfile "$TUNNEL_PID" tunnel
+    rm -f "$TUNNEL_MODE_FILE"
+    return 1
+  fi
+  printf '%s\n' "$_st_mode" > "$TUNNEL_MODE_FILE"
+  chmod 600 "$TUNNEL_MODE_FILE" 2>/dev/null || true
+  if [ "$_st_mode" = quick ]; then
+    echo "临时隧道已启动：$(tunnel_url_from_log)"
+  else
+    if [ -n "$TUNNEL_DOMAIN" ]; then
+      echo "命名隧道已启动：https://$TUNNEL_DOMAIN"
+    else
+      echo "命名隧道已启动（未设置绑定域名，域名以 Cloudflare 后台配置为准）"
+    fi
+  fi
+  return 0
+}
+
+stop_tunnel() {
+  stop_by_pidfile "$TUNNEL_PID" tunnel
+  rm -f "$TUNNEL_MODE_FILE" "$TUNNEL_TOKEN_TMP"
+  echo "隧道已停止"
+  return 0
+}
+
 start_watcher() {
   init_dirs || return 1
   # Check first: overwriting the copied script while a watcher is executing it
@@ -573,9 +725,25 @@ cmd_status() {
   service_running "$WATCHER_PID" watcher && w_run=true
   a_run=false
   service_running "$AGENT_PID" agent && a_run=true
-  printf '{"autostart":%s,"upstream_port":%s,"manager_port":%s,"upstream_running":%s,"manager_running":%s,"upstream_listening":%s,"manager_listening":%s,"upstream_pid":%s,"manager_pid":%s,"version":"%s","version_code":%s,"data_dir":"%s","watcher_running":%s,"agent_running":%s}\n' \
+  read_tunnel_config
+  t_run=false; t_run_mode=""; t_url=""
+  if service_running "$TUNNEL_PID" tunnel; then
+    t_run=true
+    t_run_mode=$(cat "$TUNNEL_MODE_FILE" 2>/dev/null)
+    case "$t_run_mode" in quick|named) ;; *) t_run_mode=$TUNNEL_MODE;; esac
+    if [ "$t_run_mode" = quick ]; then
+      t_url=$(tunnel_url_from_log)
+    elif [ -n "$TUNNEL_DOMAIN" ]; then
+      t_url="https://$TUNNEL_DOMAIN"
+    fi
+  fi
+  t_enabled=false; [ "$TUNNEL_ENABLED" = "1" ] && t_enabled=true
+  t_autostart=false; [ "$TUNNEL_AUTOSTART" = "1" ] && t_autostart=true
+  t_token=false; [ -n "$TUNNEL_TOKEN" ] && t_token=true
+  printf '{"autostart":%s,"upstream_port":%s,"manager_port":%s,"upstream_running":%s,"manager_running":%s,"upstream_listening":%s,"manager_listening":%s,"upstream_pid":%s,"manager_pid":%s,"version":"%s","version_code":%s,"data_dir":"%s","watcher_running":%s,"agent_running":%s,"tunnel_running":%s,"tunnel_mode":"%s","tunnel_running_mode":"%s","tunnel_enabled":%s,"tunnel_autostart":%s,"tunnel_url":"%s","tunnel_domain":"%s","tunnel_token_set":%s}\n' \
     "$auto_json" "$UPSTREAM_PORT" "$MANAGER_PORT" "$up_json" "$mg_json" "$upl_json" "$mgl_json" \
-    "${up_pid:-0}" "${mg_pid:-0}" "$version" "$vcode" "$DATA_HOST" "$w_run" "$a_run"
+    "${up_pid:-0}" "${mg_pid:-0}" "$version" "$vcode" "$DATA_HOST" "$w_run" "$a_run" \
+    "$t_run" "$TUNNEL_MODE" "$t_run_mode" "$t_enabled" "$t_autostart" "$t_url" "$TUNNEL_DOMAIN" "$t_token"
 }
 
 cmd_set_autostart() {
@@ -594,13 +762,22 @@ cmd_service() {
   case "$action:$target" in
     start:upstream) start_upstream;;
     start:manager) start_manager;;
-    start:all) rc=0; start_upstream || rc=1; start_manager || rc=1; return $rc;;
+    start:all)
+      rc=0; start_upstream || rc=1; start_manager || rc=1
+      read_tunnel_config
+      if [ "$TUNNEL_ENABLED" = "1" ] && [ "$TUNNEL_AUTOSTART" = "1" ]; then
+        start_tunnel || log "WARN: 隧道启动失败（自启动已开启）"
+      fi
+      return $rc;;
     stop:upstream) stop_upstream;;
     stop:manager) stop_manager;;
-    stop:all) stop_manager; stop_upstream;;
+    stop:all) stop_tunnel >/dev/null 2>&1; stop_manager; stop_upstream;;
     restart:upstream) stop_upstream; start_upstream;;
     restart:manager) stop_manager; start_manager;;
-    restart:all) stop_manager; stop_upstream; rc=0; start_upstream || rc=1; start_manager || rc=1; return $rc;;
+    restart:all) stop_tunnel >/dev/null 2>&1; stop_manager; stop_upstream; rc=0; start_upstream || rc=1; start_manager || rc=1
+      read_tunnel_config
+      if [ "$TUNNEL_ENABLED" = "1" ] && [ "$TUNNEL_AUTOSTART" = "1" ]; then start_tunnel || log "WARN: 隧道启动失败（自启动已开启）"; fi
+      return $rc;;
   esac
 }
 
@@ -622,6 +799,15 @@ cmd_set_ports() {
   [ "$new_mp" != "$old_mp" ] && mp_changed=1
 
   log "ports $old_up/$old_mp -> $new_up/$new_mp"
+  read_tunnel_config
+  _tunnel_was=0; _tunnel_run_mode=""
+  if service_running "$TUNNEL_PID" tunnel; then
+    _tunnel_was=1
+    _tunnel_run_mode=$(cat "$TUNNEL_MODE_FILE" 2>/dev/null)
+    case "$_tunnel_run_mode" in quick|named) ;; *) _tunnel_run_mode=$TUNNEL_MODE;; esac
+    stop_by_pidfile "$TUNNEL_PID" tunnel
+    rm -f "$TUNNEL_MODE_FILE"
+  fi
   # Manager depends on the upstream port, so it restarts for either change.
   stop_manager >/dev/null 2>&1 || true
   if [ "$up_changed" = "1" ]; then stop_upstream >/dev/null 2>&1 || true; fi
@@ -630,6 +816,7 @@ cmd_set_ports() {
   if ! sync_listen; then
     err "写入上游配置失败，正在回滚端口"
     rollback_ports "$old_auto" "$old_up" "$old_mp" "$up_changed"
+    if [ "$_tunnel_was" = "1" ]; then start_tunnel "$_tunnel_run_mode" >/dev/null 2>&1 || log "WARN: 隧道回滚重启失败"; fi
     return 1
   fi
   ok=1
@@ -638,10 +825,60 @@ cmd_set_ports() {
   if [ "$ok" != "1" ]; then
     err "新端口启动失败，已回滚到原端口。$(tail_log_hint "$LOG_DIR/manager.log")"
     rollback_ports "$old_auto" "$old_up" "$old_mp" "$up_changed"
+    if [ "$_tunnel_was" = "1" ]; then start_tunnel "$_tunnel_run_mode" >/dev/null 2>&1 || log "WARN: 隧道回滚重启失败"; fi
     return 1
+  fi
+  if [ "$_tunnel_was" = "1" ]; then
+    start_tunnel "$_tunnel_run_mode" >/dev/null 2>&1 || log "WARN: 隧道端口切换后重启失败"
   fi
   echo "端口已更新并生效：网关 $new_up，面板 $new_mp"
   return 0
+}
+
+cmd_tunnel_set() {
+  _mode=${1:-}; _enabled=${2:-}; _autostart=${3:-}; _domain=${4:-}; _token=${5:--}
+  case "$_mode" in quick|named) ;; *) err "隧道模式必须是 quick 或 named"; return 1;; esac
+  case "$_enabled" in 0|1) ;; *) err "内网穿透开关参数必须是 0 或 1"; return 1;; esac
+  case "$_autostart" in 0|1) ;; *) err "自启动参数必须是 0 或 1"; return 1;; esac
+  if [ -n "$_domain" ] && ! valid_domain "$_domain"; then err "绑定域名格式不正确"; return 1; fi
+  read_tunnel_config
+  if [ "$_token" = "-" ]; then
+    _token=$TUNNEL_TOKEN
+  elif [ "$_token" = "CLEAR" ]; then
+    _token=""
+  elif ! valid_token "$_token"; then
+    err "Tunnel Token 格式不正确"
+    return 1
+  fi
+  if [ "$_enabled" = 0 ]; then
+    # Turning the feature off also drops the tunnel and the autostart flag, so
+    # re-enabling later never starts a tunnel behind the user's back.
+    _autostart=0
+  fi
+  if ! write_tunnel_config "$_mode" "$_enabled" "$_autostart" "$_domain" "$_token"; then
+    err "保存隧道设置失败"
+    return 1
+  fi
+  if [ "$_enabled" = 0 ]; then
+    stop_tunnel >/dev/null 2>&1
+    echo "内网穿透已关闭（模式 $_mode）"
+  else
+    echo "隧道设置已保存（模式 $_mode，自启动 $_autostart）"
+  fi
+  return 0
+}
+
+cmd_tunnel_start() {
+  _mode=${1:-}
+  if [ -n "$_mode" ]; then start_tunnel "$_mode"; else start_tunnel; fi
+}
+
+cmd_tunnel_quick() {
+  start_tunnel quick
+}
+
+cmd_tunnel_stop() {
+  stop_tunnel
 }
 
 rollback_ports() {
@@ -686,10 +923,20 @@ cmd_logs() {
   case "$svc" in
     upstream) f="$LOG_DIR/wb2api.log";;
     manager) f="$LOG_DIR/manager.log";;
+    tunnel) f="$LOG_DIR/tunnel.log";;
     *) err "未知日志: $svc"; return 1;;
   esac
   if [ ! -f "$f" ]; then echo "暂无日志"; return 0; fi
-  tail -n "$lines" "$f" 2>/dev/null || echo "暂无日志"
+  if [ "$svc" = "tunnel" ]; then
+    read_tunnel_config
+    if [ -n "$TUNNEL_TOKEN" ]; then
+      tail -n "$lines" "$f" 2>/dev/null | sed "s|$TUNNEL_TOKEN|<redacted>|g" || echo "暂无日志"
+    else
+      tail -n "$lines" "$f" 2>/dev/null || echo "暂无日志"
+    fi
+  else
+    tail -n "$lines" "$f" 2>/dev/null || echo "暂无日志"
+  fi
   return 0
 }
 
@@ -755,9 +1002,19 @@ main() {
         return $?
       fi
       ;;
+    tunnel-start|tunnel-quick|tunnel-stop)
+      if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running; then
+        _tun_arg=""
+        if [ "$cmd" = "tunnel-start" ]; then
+          case "${1:-}" in ''|quick|named) _tun_arg=${1:-};; *) err "隧道模式必须是 quick 或 named"; return 1;; esac
+        fi
+        if [ -n "$_tun_arg" ]; then agent_request "$cmd $_tun_arg"; else agent_request "$cmd"; fi
+        return $?
+      fi
+      ;;
   esac
   case "$cmd" in
-    service|set-autostart|set-ports|watcher-start|watcher-stop|agent-start|agent-stop) acquire_lock || return 1 ;;
+    service|set-autostart|set-ports|watcher-start|watcher-stop|agent-start|agent-stop|tunnel-set|tunnel-start|tunnel-quick|tunnel-stop) acquire_lock || return 1 ;;
   esac
   case "$cmd" in
     status) cmd_status;;
@@ -769,6 +1026,10 @@ main() {
     watcher-stop) stop_watcher;;
     agent-start) start_agent;;
     agent-stop) stop_agent;;
+    tunnel-set) cmd_tunnel_set "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:--}";;
+    tunnel-start) cmd_tunnel_start "${1:-}";;
+    tunnel-quick) cmd_tunnel_quick;;
+    tunnel-stop) cmd_tunnel_stop;;
     admin-info) cmd_admin_info;;
     logs) cmd_logs "${1:-manager}" "${2:-100}";;
     *) err "未知命令: $cmd"; return 2;;

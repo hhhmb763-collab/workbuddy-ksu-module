@@ -18,6 +18,7 @@
     <span id="version" class="pill">…</span>
   </header>
 
+  <div class="page" id="page-home">
   <div id="bridge-warning" class="warn" hidden>
     请在 KernelSU 管理器的模块 WebUI 中打开本页面，才能控制服务。
   </div>
@@ -138,11 +139,125 @@
     <p class="hint"><a id="release-link" href="#" hidden target="_blank" rel="noopener">前往 Release 页面</a></p>
   </section>
 
+  </div>
+
+  <div class="page" id="page-tunnel" hidden>
+    <section class="card">
+      <label class="row switch-row">
+        <span>开启内网穿透<br><span class="hint-inline">打开后可配置临时穿透（Quick Tunnel）或命名隧道</span></span>
+        <span class="switch-wrap">
+          <input id="tunnel-feature" type="checkbox" role="switch" aria-label="开启内网穿透">
+          <span class="switch-ui"></span>
+        </span>
+      </label>
+      <p class="hint">关闭后会立即停止正在运行的 tunnel，并隐藏下方功能设置；配置与 Token 保留在本机。</p>
+    </section>
+
+    <div id="tunnel-body" hidden>
+    <section class="card">
+      <div class="card-head">
+        <h2>Cloudflare 内网穿透</h2>
+        <button id="btn-tunnel-refresh" class="ghost" type="button">刷新</button>
+      </div>
+      <div class="service">
+        <div class="svc-info">
+          <span class="dot" id="dot-tunnel"></span>
+          <div>
+            <div class="svc-name">cloudflared</div>
+            <div class="svc-meta" id="meta-tunnel">状态 —</div>
+          </div>
+        </div>
+        <div class="svc-actions">
+          <button type="button" class="mini" id="btn-tunnel-stop">停止</button>
+        </div>
+      </div>
+      <div class="tunnel-url-box" id="tunnel-url-box" hidden>
+        <div class="kv"><span>公网地址</span><code id="tunnel-url">—</code></div>
+        <div class="row actions-row">
+          <button type="button" id="btn-copy-tunnel" class="ghost">复制公网地址</button>
+          <a id="tunnel-open" class="ghost-link" target="_blank" rel="noopener" hidden>在浏览器打开</a>
+        </div>
+      </div>
+      <p class="hint">穿透只转发面板 <span class="mono" id="tunnel-target">http://127.0.0.1:7864</span>，网关端口不会暴露到公网。开启后公网可访问面板登录页，请使用强管理员密码；不用时及时停止。</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>临时穿透</h2>
+        <span class="pill">Quick Tunnel</span>
+      </div>
+      <p class="hint">Cloudflare Quick Tunnel 无需账号或域名，一键申请随机 <span class="mono">trycloudflare.com</span> 地址；每次重新启动地址会变化，适合临时远程访问。</p>
+      <div class="row actions-row">
+        <button type="button" id="btn-tunnel-quick" class="primary">申请临时穿透</button>
+      </div>
+      <p class="hint" id="quick-tunnel-hint">申请后请等待几秒，在上方「公网地址」查看生成结果。</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>命名隧道设置</h2>
+      </div>
+      <div class="field">
+        <span>隧道模式</span>
+        <div class="segmented" role="radiogroup" aria-label="隧道模式">
+          <label><input type="radio" name="tunnel-mode" value="quick"> 临时</label>
+          <label><input type="radio" name="tunnel-mode" value="named"> 命名</label>
+        </div>
+      </div>
+      <label class="field">Tunnel Token
+        <div class="input-wrap">
+          <input id="tunnel-token" type="password" placeholder="粘贴 Cloudflare Tunnel Token" autocomplete="off" spellcheck="false">
+          <button type="button" id="btn-toggle-token" class="ghost" aria-pressed="false">显示</button>
+        </div>
+      </label>
+      <p class="hint" id="tunnel-token-hint">Token 只保存本机（0600 权限），不会写入日志或在状态接口中回显。</p>
+      <label class="field">绑定域名
+        <input id="tunnel-domain" type="text" placeholder="work.example.com" autocomplete="off" spellcheck="false">
+      </label>
+      <p class="hint">在 Cloudflare Zero Trust → Networks → Tunnels 创建命名隧道，Public Hostname 指向 <span class="mono">http://127.0.0.1:<span id="tunnel-domain-port">7864</span></span>，再粘贴 Tunnel Token。</p>
+      <div class="row actions-row">
+        <button type="button" id="btn-tunnel-save" class="primary">保存设置</button>
+        <button type="button" id="btn-tunnel-start">启动命名隧道</button>
+        <button type="button" id="btn-tunnel-clear-token" class="ghost">清除 Token</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <label class="row switch-row">
+        <span>自启动<br><span class="hint-inline">启动服务或重启手机时按所选模式自动启动隧道</span></span>
+        <span class="switch-wrap">
+          <input id="tunnel-autostart" type="checkbox" role="switch" aria-label="自启动隧道">
+          <span class="switch-ui"></span>
+        </span>
+      </label>
+      <p class="hint">命名隧道自动启动需要已保存 Token；临时隧道每次启动会生成新的随机地址。</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>穿透日志</h2>
+        <button type="button" id="btn-tunnel-log-refresh" class="ghost">刷新</button>
+      </div>
+      <pre id="tunnel-log" class="log">加载中…</pre>
+    </section>
+    </div>
+  </div>
+
   <footer class="foot">
     数据目录：<span class="mono">/data/adb/workbuddy</span><br>
     服务与日志不会上传到第三方；检查更新仅访问 GitHub。
   </footer>
 </main>
+<nav class="bottom-nav" aria-label="页面导航">
+  <button type="button" class="nav-btn active" data-page="home" aria-current="page">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"/></svg>
+    <span>首页</span>
+  </button>
+  <button type="button" class="nav-btn" data-page="tunnel">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>
+    <span>穿透</span>
+  </button>
+</nav>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
