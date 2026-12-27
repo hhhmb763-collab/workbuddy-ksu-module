@@ -18,6 +18,12 @@
 
 - README 增加穿透功能、配置语义、安全说明、cloudflared 构建步骤；`docs/TEST_REPORT.md` 记录隧道 CLI 与 WebUI jsdom 测试；新增 `AGENTS.md`、`CHANGELOG.md`。
 
+### 加固
+
+- CI/Release 中 cloudflared 无论缓存是否命中都会重新执行 SHA-256 校验与 chmod。
+- 穿透日志脱敏改为按 Token 字面匹配（转义 Token 中的 `.`），避免把 `.` 当通配符过度替换。
+- 文档明确：Token 不会进入 `cloudflared` 命令行，但 WebUI 保存时仍会短暂作为 `wbctl` 的 shell 参数出现在 `ksu.exec` 命令中。
+
 ### 测试
 
 - 本地 `sh -n` / `node --check` / JSON / YAML 静态检查通过。

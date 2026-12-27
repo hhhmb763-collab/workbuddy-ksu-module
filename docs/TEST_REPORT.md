@@ -76,7 +76,7 @@
 - `wbctl tunnel-set quick 1 0 "" CLEAR`：写入 `tunnel.env`（`TUNNEL_ENABLED` / `TUNNEL_AUTOSTART` / `TUNNEL_MODE` / `TUNNEL_DOMAIN` / `TUNNEL_TOKEN`），文件权限 0600；
 - 总开关关闭时 `wbctl tunnel-quick` / `tunnel-start` 被拒绝（提示先开启内网穿透）；`tunnel-set ... 0 1 ...` 会同时把自启动清 0 并停止已经运行的隧道；
 - 临时隧道：`wbctl tunnel-quick` 启动假 cloudflared，等待新日志里的 URL（只匹配本次启动后追加的日志，避免误用历史 `trycloudflare.com`），`wbctl status` 返回 `tunnel_running=true`、`tunnel_running_mode=quick`、`tunnel_url`；
-- 命名隧道：`wbctl tunnel-set named 1 0 work.example.com <token>` + `wbctl tunnel-start named`，状态返回 `tunnel_running_mode=named`；Token 经 `/data/run/tunnel.token` 临时文件读取后删除，不出现在命令行参数中；
+- 命名隧道：`wbctl tunnel-set named 1 0 work.example.com <token>` + `wbctl tunnel-start named`，状态返回 `tunnel_running_mode=named`；Token 经 `/data/run/tunnel.token` 临时文件读取后删除，不出现在 `cloudflared` 命令行参数中（保存时经 `wbctl` 参数传递）；
 - 停止与日志：`wbctl tunnel-stop` 后状态回到未运行；`wbctl logs tunnel` 中的 Token 被替换为 `<redacted>`；`wbctl status` 只返回 `tunnel_token_set` / `tunnel_autostart` / `tunnel_enabled`，不包含 Token 明文；
 - 启动竞态修复：PID 文件晚于日志写入时不再提前判定失败（等待循环会先检查 PID 是否已存在）；只检查本次启动后追加的日志，旧日志里的 `Registered tunnel connection` 不会造成假成功。
 

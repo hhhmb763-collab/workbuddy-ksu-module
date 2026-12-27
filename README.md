@@ -109,7 +109,7 @@ WebUI 使用固定底栏在「首页」与「穿透」之间切换：首页管�
 - **状态**：每 15 秒刷新，显示 `cloudflared` 是否运行、运行模式，公网地址支持一键复制并在浏览器打开；
 - **自启动**：独立的开关，和总开关同时开启时，模块服务启动/重启或手机重启后会按所选模式自动拉起隧道（命名隧道需要已保存 Token）；
 - **日志**：显示 `/data/adb/workbuddy/logs/tunnel.log` 最近 200 行，日志中的 Token 会被替换为 `<redacted>`，支持手动刷新；
-- **安全**：穿透只转发面板 `http://127.0.0.1:<面板端口>`，网关端口不会暴露；命名隧道的 Token 通过 0600 的临时文件传给进程后立即删除，不写入命令行、日志与状态 JSON；配置文件 `/data/adb/workbuddy/tunnel.env` 权限为 0600；
+- **安全**：穿透只转发面板 `http://127.0.0.1:<面板端口>`，网关端口不会暴露；命名隧道的 Token 通过 0600 的临时文件传给进程后立即删除，不写入 `cloudflared` 命令行、日志与状态 JSON；配置文件 `/data/adb/workbuddy/tunnel.env` 权限为 0600；WebUI 保存 Token 时它会作为 `wbctl` 的 shell 参数短暂出现在 `ksu.exec` 执行的命令中（Android 默认 `hidepid` 下其他应用不可见）；
 - **停用**：点击「停止」或关闭总开关都会结束对应进程；`wbctl service stop all` / `restart all` 也会同时停止隧道（`restart all` 在总开关与自启动都开启时重新拉起）。
 
 ### 5. 其它功能

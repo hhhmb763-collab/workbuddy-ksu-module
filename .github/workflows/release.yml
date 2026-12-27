@@ -85,19 +85,20 @@ jobs:
           path: work/cloudflared
           key: cloudflared-${{ hashFiles('cloudflared.json') }}
 
-      - name: Download and verify cloudflared
+      - name: Download cloudflared
         if: steps.release-check.outputs.skip_build != 'true' && steps.cache-cloudflared.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           url=$(jq -r .url cloudflared.json)
-          sha=$(jq -r .sha256 cloudflared.json)
           curl -fsSL "$url" -o work/cloudflared
+
+      - name: Verify cloudflared (always, cache hits included)
+        if: steps.release-check.outputs.skip_build != 'true'
+        run: |
+          set -euo pipefail
+          sha=$(jq -r .sha256 cloudflared.json)
           echo "$sha  work/cloudflared" | sha256sum -c -
           chmod 755 work/cloudflared
-
-      - name: Ensure cloudflared executable
-        if: steps.release-check.outputs.skip_build != 'true'
-        run: chmod 755 work/cloudflared
 
       - name: Cache Go modules and build cache
         if: steps.release-check.outputs.skip_build != 'true'

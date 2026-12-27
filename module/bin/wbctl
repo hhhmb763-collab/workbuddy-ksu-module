@@ -930,7 +930,10 @@ cmd_logs() {
   if [ "$svc" = "tunnel" ]; then
     read_tunnel_config
     if [ -n "$TUNNEL_TOKEN" ]; then
-      tail -n "$lines" "$f" 2>/dev/null | sed "s|$TUNNEL_TOKEN|<redacted>|g" || echo "暂无日志"
+      # Only '.' is special in the token's allowed character set, and '|' is
+      # not allowed there, so escaping it makes the token a literal match.
+      _redact=$(printf '%s' "$TUNNEL_TOKEN" | sed 's/\./\\./g')
+      tail -n "$lines" "$f" 2>/dev/null | sed "s|$_redact|<redacted>|g" || echo "暂无日志"
     else
       tail -n "$lines" "$f" 2>/dev/null || echo "暂无日志"
     fi
