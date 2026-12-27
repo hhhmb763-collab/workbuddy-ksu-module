@@ -254,15 +254,41 @@ jobs:
               json.dump(data, fh, ensure_ascii=False, indent=2)
               fh.write('\n')
           PY
-          {
-            echo "WorkBuddy 面板与网关（KernelSU 模块）${VERSION}"
-            echo
-            echo "上游: ithtelab/workbuddy-manager ${UPSTREAM_TAG}"
-            echo "Release: https://github.com/ithtelab/workbuddy-manager/releases/tag/${UPSTREAM_TAG}"
-            echo "说明: https://github.com/${REPO}#readme"
-            echo
-            echo "数据目录 /data/adb/workbuddy 在模块更新时保留。"
-          } > dist/changelog.txt
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          version = os.environ['VERSION']
+          code = os.environ['VERSION_CODE']
+          upstream = os.environ['UPSTREAM_TAG']
+          repo = os.environ['REPO']
+
+          section = ''
+          changelog = pathlib.Path('CHANGELOG.md')
+          if changelog.exists():
+              lines = changelog.read_text(encoding='utf-8').splitlines()
+              heading = re.compile(r'^##\s+' + re.escape(version) + r'(?:\s|$)')
+              start = next((i + 1 for i, line in enumerate(lines) if heading.match(line)), None)
+              if start is not None:
+                  end = next((j for j in range(start, len(lines)) if lines[j].startswith('## ')), len(lines))
+                  section = '\n'.join(lines[start:end]).strip('\n')
+          if not section:
+              print(f'warning: CHANGELOG.md has no section for {version}; using fallback', file=sys.stderr)
+              section = f'### 变更\n\n- 适配上游 workbuddy-manager {upstream}（versionCode {code}）。'
+
+          body = (
+              f'WorkBuddy 面板与网关（KernelSU 模块）{version}\n\n'
+              '## 更新内容\n\n'
+              f'{section}\n\n'
+              '## 上游与下载\n\n'
+              f'- 上游：workbuddy-manager {upstream}\n'
+              f'- 上游 Release：https://github.com/ithtelab/workbuddy-manager/releases/tag/{upstream}\n'
+              f'- 模块说明：https://github.com/{repo}#readme\n'
+              f'- 更新包：workbuddy_ksu-{version}.zip（本 Release 资产）\n\n'
+              f'versionCode：{code}\n\n'
+              '数据目录 /data/adb/workbuddy 在模块更新时保留。\n'
+          )
+          pathlib.Path('dist/changelog.txt').write_text(body, encoding='utf-8')
+          PY
 
       - name: Publish GitHub Release
         env:

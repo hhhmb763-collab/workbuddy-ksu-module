@@ -184,6 +184,29 @@ else
   mv version.json.tmp version.json
   log "version.json updated"
 
+  # Keep the release notes in sync with the automated version bump. The release
+  # workflow renders this section from CHANGELOG.md, so every release carries
+  # its own update information.
+  if [ "$IS_NEWER" = "1" ]; then
+    ENTRY="- 自动监控发布：适配上游 workbuddy-manager ${TARGET_TAG}（versionCode ${VERSION_CODE}）。"
+  else
+    ENTRY="- 强制修订发布（上游 ${TARGET_TAG} 未变化，versionCode ${VERSION_CODE}）。"
+  fi
+  python3 - "$VERSION" "$(date '+%Y-%m-%d')" "$ENTRY" <<'PY'
+import pathlib, re, sys
+
+version, date, entry = sys.argv[1:4]
+path = pathlib.Path('CHANGELOG.md')
+text = path.read_text(encoding='utf-8') if path.exists() else '# 变更记录\n\n'
+if not re.search(r'^##\s+' + re.escape(version) + r'(?:\s|$)', text, re.M):
+    lines = text.splitlines(keepends=True)
+    index = next((i for i, line in enumerate(lines) if line.startswith('## ')), len(lines))
+    block = f'## {version} — {date}\n\n### 变更\n\n{entry}\n\n'
+    text = ''.join(lines[:index]) + block + ''.join(lines[index:])
+    path.write_text(text, encoding='utf-8')
+PY
+  log "CHANGELOG.md updated for $VERSION"
+
   if [ "$PREPARE_ONLY" = "1" ]; then
     log "prepare-only: stopping before git commit"
     exit 0
@@ -195,7 +218,7 @@ else
   fi
   git config user.name "workbuddy-ksu-bot"
   git config user.email "workbuddy-ksu-bot@users.noreply.github.com"
-  git add upstream.json version.json
+  git add upstream.json version.json CHANGELOG.md
   if git diff --cached --quiet; then
     fail "metadata did not change"
   fi
