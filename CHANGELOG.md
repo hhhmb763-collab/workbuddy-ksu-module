@@ -1,5 +1,12 @@
 # 变更记录
 
+## v0.0.7 — 未发布
+
+### 变更
+
+- Release 说明与 `changelog.txt` 改为从 `CHANGELOG.md` 当前版本文段生成，包含该版本更新内容、上游版本、下载与升级说明。
+- `scripts/monitor-upstream.sh` 自动升版时同步在 `CHANGELOG.md` 顶部写入当前版本条目，保证自动发布也有更新信息。
+
 ## v0.0.6 — 2026-12-27
 
 ### 新增

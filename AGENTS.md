@@ -50,6 +50,7 @@ PY
 ## 约定与注意事项
 
 - 版本：`version.json` / `update.json` 一起改；`versionCode` 递增。每个 Release 的 zip 不可覆盖，已存在时 Release 工作流只补缺失资产。
+- Release 说明（`changelog.txt` 与 GitHub Release 文本）由 `CHANGELOG.md` 当前版本文段生成，每次发布必须在 `CHANGELOG.md` 顶部写好对应版本（未发布时用 `## vX.Y.Z — 未发布`）；`scripts/monitor-upstream.sh` 自动升版时会补写条目。改版式时同步验证 `release.yml` 的提取逻辑。
 - 提交信息带 `[skip ci]` 时表示不触发云端构建（例如文档、版本号提交）；功能 PR 仍由 PR 的 `pull_request` 检查验证。只提交 PR 的交付不要合并。
 - 隧道：`tunnel.env`（0600）保存 `TUNNEL_ENABLED`（总开关）/ `TUNNEL_AUTOSTART`（自启动）/ `TUNNEL_MODE` / `TUNNEL_DOMAIN` / `TUNNEL_TOKEN`；总开关关闭时 `wbctl` 拒绝启动隧道，并在保存时清掉自启动、停止正在运行的隧道。
 - 安全：Token 不写日志、不出现在状态 JSON、不进入 `cloudflared` 命令行（命名模式通过 `/data/run/tunnel.token` 临时文件传给进程后删除；WebUI 保存时 Token 仍会作为 `wbctl` 的 shell 参数短暂出现在 `ksu.exec` 命令中，Android 默认 `hidepid` 下其他应用不可见），`wbctl logs tunnel` 读取时替换为 `<redacted>`；隧道只转发面板端口。

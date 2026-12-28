@@ -169,7 +169,7 @@ WebUI 使用固定底栏在「首页」与「穿透」之间切换：首页管�
   3. 用 QEMU + buildx 在 amd64 runner 上构建 arm64 Ubuntu rootfs（`ci/rootfs.Dockerfile`，自动 `pip install -r server/requirements.txt`），导出 `rootfs.tar.gz`；
   4. 按 `cloudflared.json` 下载 Cloudflare 官方 `cloudflared-linux-arm64` 并校验 SHA-256；
   5. 组装模块：`server/`、`web/out/`、上游二进制与脚本、WebUI、`cloudflared`、`module.prop`、`update.json`；用 `scripts/pack-module.py`（Python zipfile）打包，`module.prop` 放首位，`rootfs.tar.gz` 以 stored 方式写入，避免 Info-ZIP 额外字段/二次压缩导致 KernelSU 解压失败；
-  6. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
+  6. 创建 Release（`v<模块版本>`），上传模块 zip、`update.json`、`changelog.txt`、`module-meta.json`、`SHA256SUMS`；Release 说明与 `changelog.txt` 由 `CHANGELOG.md` 中当前版本（`## v<版本>`）的段落生成，包含更新内容、上游版本、更新包与升级说明；缺少该版本段落时回退为上游适配说明。已发布的 zip 不可覆盖，已存在时只补齐缺失资产，否则请递增模块版本号；
   7. 把本次的 `update.json` 提交回 `main`，供 `releases/latest/download/update.json` 和仓库内文件保持一致。
 
 构建缓存（CI 与 Release 共用）：
@@ -202,7 +202,7 @@ KernelSU Manager 读取该地址，在模块页面提示更新；下载 zip 后�
 - 脚本流程：
   1. 查询 `ithtelab/workbuddy-manager` 的最新 Release（上游面板与主程序随同一个包发布；脚本同时校验包内 `upstream/` 源码与 `server/requirements.txt` 是否存在）；
   2. 若 tag 比 `upstream.json` 新：下载 tarball、校验 Release 说明里的 sha256、检查 `server/main.py`、`web/out/index.html`、`upstream/go.mod`、`upstream/cmd/server/main.go`、`server/requirements.txt`，更新 `upstream.json`（含 `upstream_id`）；
-  3. 把模块版本最后一位 +1 并计算 `versionCode`，写入 `version.json`，提交并推送 `main`；
+  3. 把模块版本最后一位 +1 并计算 `versionCode`，写入 `version.json`，同时在 `CHANGELOG.md` 顶部写入当前版本条目（适配上游或强制修订），提交并推送 `main`；
   4. 调用 `gh workflow run release.yml --ref main` 触发同一条云端构建流水线；
   5. 等待 Release 工作流完成，并确认 `gh release view <version>` 已发布；
   6. 全程输出日志到 stdout 与 `monitor-upstream.log`；失败时打印失败原因（命令、退出码、工作流行 URL）并以非 0 退出，Actions 运行标记为失败。日志作为 artifact 上传。
