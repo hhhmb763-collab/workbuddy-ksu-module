@@ -26,6 +26,9 @@ TUNNEL_PID="$RUN_DIR/tunnel.pid"
 TUNNEL_MODE_FILE="$RUN_DIR/tunnel.mode"
 TUNNEL_TOKEN_TMP="$RUN_DIR/tunnel.token"
 TUNNEL_CONFIG="$DATA_HOST/tunnel.env"
+TUNNEL_LOGIN_PID="$RUN_DIR/tunnel-login.pid"
+TUNNEL_LOGIN_LOG="$LOG_DIR/tunnel-login.log"
+TUNNEL_CF_DIR="$DATA_HOST/.cloudflared"
 LOCK_DIR="$RUN_DIR/.ctl.lock"
 PROOT_LOADER=${PROOT_LOADER:-$MODDIR/libexec/proot/loader}
 export PROOT_LOADER
@@ -120,12 +123,26 @@ valid_domain() {
   case "$1" in *.*) return 0;; *) return 1;; esac
 }
 
+valid_tunnel_name() {
+  case "${1:-}" in ''|*[!A-Za-z0-9._-]*|.*|\-*) return 1;; esac
+  [ "${#1}" -le 64 ]
+}
+
+valid_tunnel_id() {
+  case "${1:-}" in ''|*[!0-9a-fA-F-]*) return 1;; esac
+  [ "${#1}" -eq 36 ] || return 1
+  printf '%s\n' "$1" | grep -qE '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+}
+
 read_tunnel_config() {
   TUNNEL_MODE=quick
   TUNNEL_ENABLED=0
   TUNNEL_AUTOSTART=0
   TUNNEL_DOMAIN=""
   TUNNEL_TOKEN=""
+  TUNNEL_AUTH=token
+  TUNNEL_NAME=""
+  TUNNEL_ID=""
   if [ -f "$TUNNEL_CONFIG" ]; then
     _v=$(sed -n 's/^TUNNEL_MODE=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
     case "$_v" in quick|named) TUNNEL_MODE=$_v;; esac
@@ -137,14 +154,20 @@ read_tunnel_config() {
     if valid_domain "$_v"; then TUNNEL_DOMAIN=$_v; fi
     _v=$(sed -n 's/^TUNNEL_TOKEN=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
     if valid_token "$_v"; then TUNNEL_TOKEN=$_v; fi
+    _v=$(sed -n 's/^TUNNEL_AUTH=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    case "$_v" in token|cli) TUNNEL_AUTH=$_v;; esac
+    _v=$(sed -n 's/^TUNNEL_NAME=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    if valid_tunnel_name "$_v"; then TUNNEL_NAME=$_v; fi
+    _v=$(sed -n 's/^TUNNEL_ID=//p' "$TUNNEL_CONFIG" 2>/dev/null | head -n 1)
+    if valid_tunnel_id "$_v"; then TUNNEL_ID=$_v; fi
   fi
 }
 
 write_tunnel_config() {
-  _mode=$1; _enabled=$2; _autostart=$3; _domain=$4; _token=$5
+  _mode=$1; _enabled=$2; _autostart=$3; _domain=$4; _token=$5; _auth=$6; _name=$7; _id=$8
   _tmp="$DATA_HOST/.tunnel.$$"
-  printf 'TUNNEL_MODE=%s\nTUNNEL_ENABLED=%s\nTUNNEL_AUTOSTART=%s\nTUNNEL_DOMAIN=%s\nTUNNEL_TOKEN=%s\n' \
-    "$_mode" "$_enabled" "$_autostart" "$_domain" "$_token" > "$_tmp" || return 1
+  printf 'TUNNEL_MODE=%s\nTUNNEL_ENABLED=%s\nTUNNEL_AUTOSTART=%s\nTUNNEL_DOMAIN=%s\nTUNNEL_TOKEN=%s\nTUNNEL_AUTH=%s\nTUNNEL_NAME=%s\nTUNNEL_ID=%s\n' \
+    "$_mode" "$_enabled" "$_autostart" "$_domain" "$_token" "$_auth" "$_name" "$_id" > "$_tmp" || return 1
   chmod 600 "$_tmp" 2>/dev/null || true
   mv "$_tmp" "$TUNNEL_CONFIG" || { rm -f "$_tmp"; return 1; }
   return 0
@@ -153,6 +176,49 @@ write_tunnel_config() {
 tunnel_url_from_log() {
   [ -f "$LOG_DIR/tunnel.log" ] || return 0
   grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG_DIR/tunnel.log" 2>/dev/null | tail -n 1
+}
+
+tunnel_login_url() {
+  [ -f "$TUNNEL_LOGIN_LOG" ] || return 0
+  grep -oE 'https://[^[:space:]]+' "$TUNNEL_LOGIN_LOG" 2>/dev/null | head -n 1 | tr -d '"\\'
+}
+
+ensure_tunnel_cf_dir() {
+  mkdir -p "$TUNNEL_CF_DIR" || return 1
+  chmod 700 "$TUNNEL_CF_DIR" 2>/dev/null || true
+}
+
+write_tunnel_cli_config() {
+  [ -n "$TUNNEL_ID" ] || return 1
+  [ -n "$TUNNEL_DOMAIN" ] || return 1
+  ensure_tunnel_cf_dir || return 1
+  _cfg_tmp="$TUNNEL_CF_DIR/.config.$$"
+  {
+    printf 'tunnel: %s\n' "$TUNNEL_ID"
+    printf 'credentials-file: /data/.cloudflared/%s.json\n' "$TUNNEL_ID"
+    printf 'ingress:\n'
+    printf '  - hostname: %s\n' "$TUNNEL_DOMAIN"
+    printf '    service: http://127.0.0.1:%s\n' "$MANAGER_PORT"
+    printf '  - service: http_status:404\n'
+  } > "$_cfg_tmp" || { rm -f "$_cfg_tmp"; return 1; }
+  chmod 600 "$_cfg_tmp" 2>/dev/null || true
+  mv "$_cfg_tmp" "$TUNNEL_CF_DIR/config.yml" || { rm -f "$_cfg_tmp"; return 1; }
+  return 0
+}
+
+run_cloudflared() {
+  # Run a short cloudflared management command inside the rootfs (captured output).
+  _rcf_inner=$1
+  if [ "$RUNNER" = "chroot" ]; then
+    "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/data TZ="$TZVAL" \
+      /bin/bash -c "$_rcf_inner"
+  else
+    "$PROOT_BIN" -0 -r "$ROOTFS" -b /dev -b /proc -b /sys \
+      -b "$PAYLOAD/cloudflared:/app/cloudflared" -b "$DATA_HOST:/data" \
+      -b "$DATA_HOST/resolv.conf:/etc/resolv.conf" -b "$DATA_HOST/hosts:/etc/hosts" \
+      -w /app/cloudflared /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/data TZ="$TZVAL" \
+      /bin/bash -c "$_rcf_inner"
+  fi
 }
 
 ensure_upstream_config() {
@@ -265,6 +331,7 @@ pid_matches() {
     watcher) case "$_pm_cmd" in *wbwatch.sh*) return 0;; esac ;;
     agent) case "$_pm_cmd" in *wbhostd.sh*) return 0;; esac ;;
     tunnel) case "$_pm_cmd" in *cloudflared*) return 0;; esac ;;
+    tunnel-login) case "$_pm_cmd" in *cloudflared*tunnel*login*) return 0;; esac ;;
   esac
   return 1
 }
@@ -329,7 +396,7 @@ stop_by_pidfile() {
 trim_logs() {
   # copytruncate: keep the same inode so running services keep writing to the
   # visible log file (mv would orphan their open fd into a deleted file).
-  for _tl in "$LOG_DIR/manager.log" "$LOG_DIR/wb2api.log" "$LOG_DIR/wb2api-chat.log" "$LOG_DIR/service.log" "$LOG_DIR/module.log" "$LOG_DIR/hotinstall.log" "$LOG_DIR/watcher.log" "$LOG_DIR/tunnel.log"; do
+  for _tl in "$LOG_DIR/manager.log" "$LOG_DIR/wb2api.log" "$LOG_DIR/wb2api-chat.log" "$LOG_DIR/service.log" "$LOG_DIR/module.log" "$LOG_DIR/hotinstall.log" "$LOG_DIR/watcher.log" "$LOG_DIR/tunnel.log" "$LOG_DIR/tunnel-login.log"; do
     [ -f "$_tl" ] || continue
     _sz=$(wc -c < "$_tl" 2>/dev/null | tr -d ' ')
     [ -n "$_sz" ] || continue
@@ -548,9 +615,19 @@ start_tunnel() {
   fi
   [ -n "$_st_mode" ] || _st_mode=$TUNNEL_MODE
   case "$_st_mode" in quick|named) ;; *) err "隧道模式必须是 quick 或 named"; return 1;; esac
-  if [ "$_st_mode" = named ] && [ -z "$TUNNEL_TOKEN" ]; then
-    err "命名隧道需要先保存 Tunnel Token"
+  if [ "$_st_mode" = named ] && [ "$TUNNEL_AUTH" != "cli" ] && [ -z "$TUNNEL_TOKEN" ]; then
+    err "命名隧道需要先保存 Tunnel Token（或改用 CLI 授权）"
     return 1
+  fi
+  if [ "$_st_mode" = named ] && [ "$TUNNEL_AUTH" = "cli" ]; then
+    if ! valid_tunnel_id "$TUNNEL_ID" || [ -z "$TUNNEL_DOMAIN" ]; then
+      err "CLI 隧道尚未创建，请先完成 Cloudflare 登录并创建隧道"
+      return 1
+    fi
+    if [ ! -s "$TUNNEL_CF_DIR/$TUNNEL_ID.json" ]; then
+      err "缺少 CLI 隧道凭据，请重新创建隧道"
+      return 1
+    fi
   fi
   if service_running "$TUNNEL_PID" tunnel; then
     _cur_mode=$(cat "$TUNNEL_MODE_FILE" 2>/dev/null)
@@ -576,7 +653,11 @@ start_tunnel() {
   # earlier sessions for troubleshooting.
   _log_off=$(wc -c < "$LOG_DIR/tunnel.log" 2>/dev/null | tr -d ' ')
   [ -n "$_log_off" ] || _log_off=0
-  if [ "$_st_mode" = named ]; then
+  if [ "$_st_mode" = named ] && [ "$TUNNEL_AUTH" = "cli" ]; then
+    rm -f "$TUNNEL_TOKEN_TMP"
+    write_tunnel_cli_config || { err "无法写入 cloudflared 配置"; return 1; }
+    inner='exec /app/cloudflared/cloudflared tunnel --no-autoupdate --config /data/.cloudflared/config.yml run'
+  elif [ "$_st_mode" = named ]; then
     printf '%s\n' "$TUNNEL_TOKEN" > "$TUNNEL_TOKEN_TMP" || { err "无法写入临时 Token"; return 1; }
     chmod 600 "$TUNNEL_TOKEN_TMP" 2>/dev/null || true
     inner='set -e; TOKEN=$(cat /data/run/tunnel.token 2>/dev/null); rm -f /data/run/tunnel.token; export TUNNEL_TOKEN="$TOKEN"; exec /app/cloudflared/cloudflared tunnel --no-autoupdate run'
@@ -587,7 +668,7 @@ start_tunnel() {
   log "start tunnel mode=$_st_mode"
   if [ "$RUNNER" = "chroot" ]; then
     launch_detached "$TUNNEL_PID" "$LOG_DIR/tunnel.log" "$LOG_DIR/tunnel.log" \
-      "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" \
+      "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/data TZ="$TZVAL" \
       /bin/bash -c "$inner"
   else
     launch_detached "$TUNNEL_PID" "$LOG_DIR/tunnel.log" "$LOG_DIR/tunnel.log" \
@@ -596,7 +677,7 @@ start_tunnel() {
       -b "$PAYLOAD/manager:/app/manager" -b "$PAYLOAD/upstream:/app/upstream" -b "$PAYLOAD/run:/app/run" \
       -b "$PAYLOAD/cloudflared:/app/cloudflared" \
       -b "$DATA_HOST:/data" -b "$DATA_HOST/resolv.conf:/etc/resolv.conf" -b "$DATA_HOST/hosts:/etc/hosts" \
-      -w /app/cloudflared /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TZ="$TZVAL" \
+      -w /app/cloudflared /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/data TZ="$TZVAL" \
       /bin/bash -c "$inner"
   fi
   i=0; _ok=0
@@ -636,6 +717,140 @@ stop_tunnel() {
   stop_by_pidfile "$TUNNEL_PID" tunnel
   rm -f "$TUNNEL_MODE_FILE" "$TUNNEL_TOKEN_TMP"
   echo "隧道已停止"
+  return 0
+}
+
+stop_tunnel_login() {
+  stop_by_pidfile "$TUNNEL_LOGIN_PID" tunnel-login
+  return 0
+}
+
+start_tunnel_login() {
+  init_dirs || return 1
+  read_settings
+  read_tunnel_config
+  if [ "$TUNNEL_ENABLED" != "1" ]; then
+    err "内网穿透功能未开启，请先在穿透页打开开关"
+    return 1
+  fi
+  if service_running "$TUNNEL_LOGIN_PID" tunnel-login; then
+    echo "Cloudflare 授权已在进行中，请打开已生成的授权链接"
+    return 0
+  fi
+  rm -f "$TUNNEL_LOGIN_PID"
+  if [ "$RUNNER" = "chroot" ]; then
+    _cf="$ROOTFS/app/cloudflared/cloudflared"
+  else
+    _cf="$PAYLOAD/cloudflared/cloudflared"
+  fi
+  [ -x "$_cf" ] || { err "缺少 cloudflared 二进制"; return 1; }
+  ensure_tunnel_cf_dir || { err "无法创建 cloudflared 数据目录"; return 1; }
+  write_network_files || { err "无法生成 DNS/hosts 配置"; return 1; }
+  : > "$TUNNEL_LOGIN_LOG" || { err "无法写入授权日志"; return 1; }
+  chmod 600 "$TUNNEL_LOGIN_LOG" 2>/dev/null || true
+  inner='/app/cloudflared/cloudflared tunnel login; rc=$?; if [ "$rc" -eq 0 ]; then : > /data/logs/tunnel-login.log; fi; exit $rc'
+  log "start tunnel login"
+  if [ "$RUNNER" = "chroot" ]; then
+    launch_detached "$TUNNEL_LOGIN_PID" "$TUNNEL_LOGIN_LOG" "$TUNNEL_LOGIN_LOG" \
+      "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/data TZ="$TZVAL" \
+      /bin/bash -c "$inner"
+  else
+    launch_detached "$TUNNEL_LOGIN_PID" "$TUNNEL_LOGIN_LOG" "$TUNNEL_LOGIN_LOG" \
+      "$PROOT_BIN" --kill-on-exit -0 -r "$ROOTFS" \
+      -b /dev -b /proc -b /sys \
+      -b "$PAYLOAD/cloudflared:/app/cloudflared" \
+      -b "$DATA_HOST:/data" -b "$DATA_HOST/resolv.conf:/etc/resolv.conf" -b "$DATA_HOST/hosts:/etc/hosts" \
+      -w /app/cloudflared /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/data TZ="$TZVAL" \
+      /bin/bash -c "$inner"
+  fi
+  i=0; _url=""
+  while [ "$i" -lt 40 ]; do
+    if [ -f "$TUNNEL_LOGIN_PID" ] && ! service_running "$TUNNEL_LOGIN_PID" tunnel-login; then
+      _url=$(tunnel_login_url)
+      [ -n "$_url" ] && break
+      break
+    fi
+    _url=$(tunnel_login_url)
+    [ -n "$_url" ] && break
+    sleep 0.5; i=$((i + 1))
+  done
+  if [ -z "$_url" ]; then
+    stop_by_pidfile "$TUNNEL_LOGIN_PID" tunnel-login
+    err "无法获取 Cloudflare 授权链接。$(tail_log_hint "$TUNNEL_LOGIN_LOG")"
+    return 1
+  fi
+  echo "请打开以下链接完成 Cloudflare 授权："
+  echo "$_url"
+  echo "授权完成后返回穿透页，凭据会自动保存到本机。"
+  return 0
+}
+
+cmd_tunnel_login_stop() {
+  stop_tunnel_login
+  : > "$TUNNEL_LOGIN_LOG" 2>/dev/null || true
+  echo "已取消 Cloudflare 授权"
+  return 0
+}
+
+cmd_tunnel_provision() {
+  _name=${1:-}; _domain=${2:-}; _force=${3:-0}
+  init_dirs || return 1
+  read_settings
+  read_tunnel_config
+  if [ "$TUNNEL_ENABLED" != "1" ]; then
+    err "内网穿透功能未开启，请先在穿透页打开开关"
+    return 1
+  fi
+  valid_tunnel_name "$_name" || { err "隧道名称格式不正确（字母、数字、点、下划线、短横线，最长 64）"; return 1; }
+  valid_domain "$_domain" || { err "绑定域名格式不正确"; return 1; }
+  case "$_force" in 0|1) ;; *) err "覆盖 DNS 参数必须是 0 或 1"; return 1;; esac
+  ensure_tunnel_cf_dir || { err "无法创建 cloudflared 数据目录"; return 1; }
+  if [ ! -s "$TUNNEL_CF_DIR/cert.pem" ]; then
+    err "尚未完成 Cloudflare 授权，请先点击「登录 Cloudflare」"
+    return 1
+  fi
+  if [ "$RUNNER" = "chroot" ]; then
+    _cf="$ROOTFS/app/cloudflared/cloudflared"
+  else
+    _cf="$PAYLOAD/cloudflared/cloudflared"
+  fi
+  [ -x "$_cf" ] || { err "缺少 cloudflared 二进制"; return 1; }
+  write_network_files || { err "无法生成 DNS/hosts 配置"; return 1; }
+  log "tunnel provision name=$_name domain=$_domain force=$_force"
+  _inner="exec /app/cloudflared/cloudflared tunnel --origincert /data/.cloudflared/cert.pem list --name '$_name' --output json"
+  _list=$(run_cloudflared "$_inner" 2>&1) || { err "查询 Cloudflare 隧道失败：$(printf '%s' "$_list" | tail -n 3)"; return 1; }
+  _id=$(printf '%s\n' "$_list" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F-]\{36\}\)".*/\1/p' | head -n 1)
+  if ! valid_tunnel_id "$_id"; then
+    _inner="exec /app/cloudflared/cloudflared tunnel --origincert /data/.cloudflared/cert.pem create '$_name'"
+    _create=$(run_cloudflared "$_inner" 2>&1) || { err "创建 Cloudflare 隧道失败：$(printf '%s' "$_create" | tail -n 3)"; return 1; }
+    _id=$(printf '%s\n' "$_create" | sed -n 's/.*with id \([0-9a-fA-F-]\{36\}\).*/\1/p' | head -n 1)
+    if ! valid_tunnel_id "$_id"; then
+      _id=$(printf '%s\n' "$_create" | grep -oE '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' | head -n 1)
+    fi
+  fi
+  if ! valid_tunnel_id "$_id"; then
+    err "无法解析 Cloudflare 返回的隧道 ID：$(printf '%s' "$_list $_create" | tail -n 3)"
+    return 1
+  fi
+  if [ ! -s "$TUNNEL_CF_DIR/$_id.json" ]; then
+    err "本机缺少隧道凭据 $_id.json；请删除同名隧道后重新创建"
+    return 1
+  fi
+  chmod 600 "$TUNNEL_CF_DIR/$_id.json" 2>/dev/null || true
+  if [ "$_force" = "1" ]; then
+    _inner="exec /app/cloudflared/cloudflared tunnel --origincert /data/.cloudflared/cert.pem route dns --overwrite-dns '$_id' '$_domain'"
+  else
+    _inner="exec /app/cloudflared/cloudflared tunnel --origincert /data/.cloudflared/cert.pem route dns '$_id' '$_domain'"
+  fi
+  _route=$(run_cloudflared "$_inner" 2>&1) || { err "绑定域名失败：$(printf '%s' "$_route" | tail -n 3)"; return 1; }
+  TUNNEL_AUTH=cli; TUNNEL_NAME=$_name; TUNNEL_ID=$_id; TUNNEL_DOMAIN=$_domain
+  if ! write_tunnel_config named "$TUNNEL_ENABLED" "$TUNNEL_AUTOSTART" "$_domain" "$TUNNEL_TOKEN" cli "$_name" "$_id"; then
+    err "保存隧道设置失败"
+    return 1
+  fi
+  write_tunnel_cli_config || { err "无法写入 cloudflared 配置"; return 1; }
+  echo "CLI 隧道已创建并绑定域名：https://$_domain"
+  echo "隧道 ID：$_id"
   return 0
 }
 
@@ -740,10 +955,24 @@ cmd_status() {
   t_enabled=false; [ "$TUNNEL_ENABLED" = "1" ] && t_enabled=true
   t_autostart=false; [ "$TUNNEL_AUTOSTART" = "1" ] && t_autostart=true
   t_token=false; [ -n "$TUNNEL_TOKEN" ] && t_token=true
-  printf '{"autostart":%s,"upstream_port":%s,"manager_port":%s,"upstream_running":%s,"manager_running":%s,"upstream_listening":%s,"manager_listening":%s,"upstream_pid":%s,"manager_pid":%s,"version":"%s","version_code":%s,"data_dir":"%s","watcher_running":%s,"agent_running":%s,"tunnel_running":%s,"tunnel_mode":"%s","tunnel_running_mode":"%s","tunnel_enabled":%s,"tunnel_autostart":%s,"tunnel_url":"%s","tunnel_domain":"%s","tunnel_token_set":%s}\n' \
+  t_cert=false
+  if [ -s "$TUNNEL_CF_DIR/cert.pem" ]; then
+    t_cert=true
+    chmod 700 "$TUNNEL_CF_DIR" 2>/dev/null || true
+    chmod 600 "$TUNNEL_CF_DIR/cert.pem" 2>/dev/null || true
+  fi
+  t_login_run=false; t_login_url=""
+  if service_running "$TUNNEL_LOGIN_PID" tunnel-login; then
+    t_login_run=true
+    t_login_url=$(tunnel_login_url)
+  else
+    rm -f "$TUNNEL_LOGIN_PID"
+  fi
+  printf '{"autostart":%s,"upstream_port":%s,"manager_port":%s,"upstream_running":%s,"manager_running":%s,"upstream_listening":%s,"manager_listening":%s,"upstream_pid":%s,"manager_pid":%s,"version":"%s","version_code":%s,"data_dir":"%s","watcher_running":%s,"agent_running":%s,"tunnel_running":%s,"tunnel_mode":"%s","tunnel_running_mode":"%s","tunnel_enabled":%s,"tunnel_autostart":%s,"tunnel_url":"%s","tunnel_domain":"%s","tunnel_token_set":%s,"tunnel_auth":"%s","tunnel_name":"%s","tunnel_id":"%s","tunnel_cert_set":%s,"tunnel_login_running":%s,"tunnel_login_url":"%s"}\n' \
     "$auto_json" "$UPSTREAM_PORT" "$MANAGER_PORT" "$up_json" "$mg_json" "$upl_json" "$mgl_json" \
     "${up_pid:-0}" "${mg_pid:-0}" "$version" "$vcode" "$DATA_HOST" "$w_run" "$a_run" \
-    "$t_run" "$TUNNEL_MODE" "$t_run_mode" "$t_enabled" "$t_autostart" "$t_url" "$TUNNEL_DOMAIN" "$t_token"
+    "$t_run" "$TUNNEL_MODE" "$t_run_mode" "$t_enabled" "$t_autostart" "$t_url" "$TUNNEL_DOMAIN" "$t_token" \
+    "$TUNNEL_AUTH" "$TUNNEL_NAME" "$TUNNEL_ID" "$t_cert" "$t_login_run" "$t_login_url"
 }
 
 cmd_set_autostart() {
@@ -771,10 +1000,10 @@ cmd_service() {
       return $rc;;
     stop:upstream) stop_upstream;;
     stop:manager) stop_manager;;
-    stop:all) stop_tunnel >/dev/null 2>&1; stop_manager; stop_upstream;;
+    stop:all) stop_tunnel >/dev/null 2>&1; stop_tunnel_login >/dev/null 2>&1; stop_manager; stop_upstream;;
     restart:upstream) stop_upstream; start_upstream;;
     restart:manager) stop_manager; start_manager;;
-    restart:all) stop_tunnel >/dev/null 2>&1; stop_manager; stop_upstream; rc=0; start_upstream || rc=1; start_manager || rc=1
+    restart:all) stop_tunnel >/dev/null 2>&1; stop_tunnel_login >/dev/null 2>&1; stop_manager; stop_upstream; rc=0; start_upstream || rc=1; start_manager || rc=1
       read_tunnel_config
       if [ "$TUNNEL_ENABLED" = "1" ] && [ "$TUNNEL_AUTOSTART" = "1" ]; then start_tunnel || log "WARN: 隧道启动失败（自启动已开启）"; fi
       return $rc;;
@@ -836,12 +1065,17 @@ cmd_set_ports() {
 }
 
 cmd_tunnel_set() {
-  _mode=${1:-}; _enabled=${2:-}; _autostart=${3:-}; _domain=${4:-}; _token=${5:--}
+  _mode=${1:-}; _enabled=${2:-}; _autostart=${3:-}; _domain=${4:-}; _token=${5:--}; _auth=${6:-}
   case "$_mode" in quick|named) ;; *) err "隧道模式必须是 quick 或 named"; return 1;; esac
   case "$_enabled" in 0|1) ;; *) err "内网穿透开关参数必须是 0 或 1"; return 1;; esac
   case "$_autostart" in 0|1) ;; *) err "自启动参数必须是 0 或 1"; return 1;; esac
   if [ -n "$_domain" ] && ! valid_domain "$_domain"; then err "绑定域名格式不正确"; return 1; fi
   read_tunnel_config
+  if [ -n "$_auth" ]; then
+    case "$_auth" in token|cli) ;; *) err "授权方式必须是 token 或 cli"; return 1;; esac
+  else
+    _auth=$TUNNEL_AUTH
+  fi
   if [ "$_token" = "-" ]; then
     _token=$TUNNEL_TOKEN
   elif [ "$_token" = "CLEAR" ]; then
@@ -855,15 +1089,16 @@ cmd_tunnel_set() {
     # re-enabling later never starts a tunnel behind the user's back.
     _autostart=0
   fi
-  if ! write_tunnel_config "$_mode" "$_enabled" "$_autostart" "$_domain" "$_token"; then
+  if ! write_tunnel_config "$_mode" "$_enabled" "$_autostart" "$_domain" "$_token" "$_auth" "$TUNNEL_NAME" "$TUNNEL_ID"; then
     err "保存隧道设置失败"
     return 1
   fi
   if [ "$_enabled" = 0 ]; then
     stop_tunnel >/dev/null 2>&1
+    stop_tunnel_login >/dev/null 2>&1
     echo "内网穿透已关闭（模式 $_mode）"
   else
-    echo "隧道设置已保存（模式 $_mode，自启动 $_autostart）"
+    echo "隧道设置已保存（模式 $_mode，授权 $_auth，自启动 $_autostart）"
   fi
   return 0
 }
@@ -924,6 +1159,7 @@ cmd_logs() {
     upstream) f="$LOG_DIR/wb2api.log";;
     manager) f="$LOG_DIR/manager.log";;
     tunnel) f="$LOG_DIR/tunnel.log";;
+    tunnel-login) f="$LOG_DIR/tunnel-login.log";;
     *) err "未知日志: $svc"; return 1;;
   esac
   if [ ! -f "$f" ]; then echo "暂无日志"; return 0; fi
@@ -1015,9 +1251,25 @@ main() {
         return $?
       fi
       ;;
+    tunnel-login|tunnel-login-stop)
+      if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running; then
+        agent_request "$cmd"
+        return $?
+      fi
+      ;;
+    tunnel-provision)
+      if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running; then
+        _tp_name=${1:-}; _tp_domain=${2:-}; _tp_force=${3:-0}
+        case "$_tp_force" in 0|1) ;; *) _tp_force=0;; esac
+        if valid_tunnel_name "$_tp_name" && valid_domain "$_tp_domain"; then
+          agent_request "tunnel-provision $_tp_name $_tp_domain $_tp_force"
+          return $?
+        fi
+      fi
+      ;;
   esac
   case "$cmd" in
-    service|set-autostart|set-ports|watcher-start|watcher-stop|agent-start|agent-stop|tunnel-set|tunnel-start|tunnel-quick|tunnel-stop) acquire_lock || return 1 ;;
+    service|set-autostart|set-ports|watcher-start|watcher-stop|agent-start|agent-stop|tunnel-set|tunnel-start|tunnel-quick|tunnel-stop|tunnel-login|tunnel-login-stop|tunnel-provision) acquire_lock || return 1 ;;
   esac
   case "$cmd" in
     status) cmd_status;;
@@ -1029,10 +1281,13 @@ main() {
     watcher-stop) stop_watcher;;
     agent-start) start_agent;;
     agent-stop) stop_agent;;
-    tunnel-set) cmd_tunnel_set "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:--}";;
+    tunnel-set) cmd_tunnel_set "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:--}" "${6:-}";;
     tunnel-start) cmd_tunnel_start "${1:-}";;
     tunnel-quick) cmd_tunnel_quick;;
     tunnel-stop) cmd_tunnel_stop;;
+    tunnel-login) start_tunnel_login;;
+    tunnel-login-stop) cmd_tunnel_login_stop;;
+    tunnel-provision) cmd_tunnel_provision "${1:-}" "${2:-}" "${3:-0}";;
     admin-info) cmd_admin_info;;
     logs) cmd_logs "${1:-manager}" "${2:-100}";;
     *) err "未知命令: $cmd"; return 2;;
