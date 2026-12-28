@@ -50,6 +50,7 @@ PY
 ## 约定与注意事项
 
 - 版本：`version.json` / `update.json` 一起改；`versionCode` 递增。每个 Release 的 zip 不可覆盖，已存在时 Release 工作流只补缺失资产。
+- Release 说明（`changelog.txt` 与 GitHub Release 文本）由 `CHANGELOG.md` 当前版本文段生成，每次发布必须在 `CHANGELOG.md` 顶部写好对应版本（未发布时用 `## vX.Y.Z — 未发布`）；`scripts/monitor-upstream.sh` 自动升版时会补写条目。改版式时同步验证 `release.yml` 的提取逻辑。
 - 提交信息带 `[skip ci]` 时表示不触发云端构建（例如文档、版本号提交）；功能 PR 仍由 PR 的 `pull_request` 检查验证。只提交 PR 的交付不要合并。
 - 隧道：`tunnel.env`（0600）保存 `TUNNEL_ENABLED`（总开关）/ `TUNNEL_AUTOSTART`（自启动）/ `TUNNEL_MODE` / `TUNNEL_DOMAIN` / `TUNNEL_TOKEN` / `TUNNEL_AUTH`（`token|cli`）/ `TUNNEL_NAME` / `TUNNEL_ID`；总开关关闭时 `wbctl` 拒绝启动隧道，并在保存时清掉自启动、停止正在运行的隧道。
 - 隧道授权：默认 `TUNNEL_AUTH=token`（Zero Trust Tunnel Token）。`TUNNEL_AUTH=cli` 使用本地托管隧道：`wbctl tunnel-login` 启动 `cloudflared tunnel login`，由 `cloudflared` 轮询 Cloudflare 并写 `/data/.cloudflared/cert.pem`（授权成功后清空含一次性链接的 `tunnel-login.log`）；`wbctl tunnel-provision <name> <domain> [force]` 创建/复用隧道、生成 `/data/.cloudflared/<id>.json` 凭据并执行 `route dns`（force=1 时加 `--overwrite-dns`），保存配置时固定 `TUNNEL_MODE=named`。启动时由 `wbctl` 重新生成 `/data/.cloudflared/config.yml`（ingress 指向当前面板端口）并运行 `cloudflared tunnel --no-autoupdate --config ... run`。`.cloudflared` 在 `$DATA_HOST/.cloudflared`（0700/0600）持久化；`tunnel-login`/`tunnel-login-stop`/`tunnel-provision` 委托宿主代理执行，避免管理器退后台时进程被杀。
