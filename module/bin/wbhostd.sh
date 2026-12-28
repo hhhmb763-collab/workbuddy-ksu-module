@@ -77,6 +77,13 @@ while true; do
               fi ;;
             *) out="invalid tunnel request"; rc=1 ;;
           esac ;;
+        tunnel-login|tunnel-login-stop)
+          set -- $action
+          if [ $# -eq 1 ]; then
+            out=$(WB_AGENT_DIRECT=1 sh "$WB" "$1" 2>&1); rc=$?
+          else
+            out="invalid tunnel login request"; rc=1
+          fi ;;
         "set-ports "*)
           set -- $action
           case "${2:-}" in ''|*[!0-9]*) out="invalid set-ports request";; *)

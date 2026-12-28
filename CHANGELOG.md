@@ -1,5 +1,20 @@
 # 变更记录
 
+## v0.0.7 — 未发布
+
+### 新增
+
+- 命名隧道新增 **CLI 授权**（`cloudflared tunnel login`）本地托管隧道流程：生成授权链接、等待浏览器授权并保存 `cert.pem`，再创建/复用隧道、生成本机凭据、写入 ingress 配置并绑定 DNS CNAME。
+- 新增 `wbctl tunnel-login`、`tunnel-login-stop`、`tunnel-provision <name> <domain> [force]`；`tunnel-set` 支持第 6 个参数 `TUNNEL_AUTH`（`token|cli`）。
+- `wbctl status` 增加 `tunnel_auth`、`tunnel_name`、`tunnel_id`、`tunnel_cert_set`、`tunnel_login_running`、`tunnel_login_url`。
+- 隧道登录授权请求经宿主控制代理执行，离开 KernelSU Manager 打开浏览器时授权进程不会被管理器后台回收。
+- WebUI 命名隧道支持 **Tunnel Token / CLI 授权** 切换：登录 Cloudflare、复制/在浏览器打开授权链接、取消登录、设置隧道名称与覆盖已有 DNS 选项、创建隧道并绑定域名。
+- CLI 授权证书、隧道凭据与配置保存在 `/data/adb/workbuddy/.cloudflared/`（0700/0600），隧道运行日志仍为 `tunnel.log`，授权日志为 `tunnel-login.log`。
+
+### 文档
+
+- README 增加 CLI 授权（免 Zero Trust 控制台）使用步骤、配置/数据目录与排障说明；AGENTS 记录新增配置字段与流程。
+
 ## v0.0.6 — 2026-12-27
 
 ### 新增

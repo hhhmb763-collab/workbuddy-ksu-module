@@ -103,6 +103,8 @@ input[type="text"], input[type="password"] {
 }
 .field { display: block; margin: 10px 0 4px; }
 .field > span { display: block; margin-bottom: 5px; }
+.check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.check-row input { accent-color: var(--accent); margin: 0; }
 .input-wrap { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
 .input-wrap input { margin-top: 0; flex: 1; min-width: 0; }
 .input-wrap button { flex: none; min-height: 38px; }

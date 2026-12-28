@@ -204,17 +204,52 @@
           <label><input type="radio" name="tunnel-mode" value="named"> 命名</label>
         </div>
       </div>
-      <label class="field">Tunnel Token
-        <div class="input-wrap">
-          <input id="tunnel-token" type="password" placeholder="粘贴 Cloudflare Tunnel Token" autocomplete="off" spellcheck="false">
-          <button type="button" id="btn-toggle-token" class="ghost" aria-pressed="false">显示</button>
+      <div class="field">
+        <span>授权方式</span>
+        <div class="segmented" role="radiogroup" aria-label="命名隧道授权方式">
+          <label><input type="radio" name="tunnel-auth" value="token"> Tunnel Token</label>
+          <label><input type="radio" name="tunnel-auth" value="cli"> CLI 授权</label>
         </div>
-      </label>
-      <p class="hint" id="tunnel-token-hint">Token 只保存本机（0600 权限），不会写入日志或在状态接口中回显。</p>
+      </div>
+      <div id="tunnel-token-group">
+        <label class="field">Tunnel Token
+          <div class="input-wrap">
+            <input id="tunnel-token" type="password" placeholder="粘贴 Cloudflare Tunnel Token" autocomplete="off" spellcheck="false">
+            <button type="button" id="btn-toggle-token" class="ghost" aria-pressed="false">显示</button>
+          </div>
+        </label>
+        <p class="hint" id="tunnel-token-hint">Token 只保存本机（0600 权限），不会写入日志或在状态接口中回显。</p>
+        <p class="hint" id="tunnel-token-domain-hint">在 Cloudflare Zero Trust → Networks → Tunnels 创建命名隧道，Public Hostname 指向 <span class="mono">http://127.0.0.1:<span id="tunnel-domain-port">7864</span></span>，再粘贴 Tunnel Token。</p>
+      </div>
+      <div id="tunnel-cli-group" hidden>
+        <p class="hint">CLI 授权走 <span class="mono">cloudflared tunnel login</span> 的域名授权流程，不需要在 Zero Trust 控制台创建隧道（控制台入口可能要求付款方式）；需要域名已托管在 Cloudflare 账户下。授权链接可在手机或其他设备浏览器打开，插件进程会等待并保存本机证书。</p>
+        <div class="row actions-row">
+          <button type="button" id="btn-tunnel-login" class="primary">登录 Cloudflare</button>
+          <button type="button" id="btn-tunnel-login-stop" class="ghost" hidden>取消登录</button>
+        </div>
+        <p class="hint" id="tunnel-login-state">尚未登录 Cloudflare</p>
+        <div class="tunnel-url-box" id="tunnel-login-box" hidden>
+          <div class="kv"><span>授权链接</span><code id="tunnel-login-url">—</code></div>
+          <div class="row actions-row">
+            <button type="button" id="btn-copy-login-url" class="ghost">复制链接</button>
+            <button type="button" id="btn-open-login-url" class="ghost">在浏览器打开</button>
+          </div>
+        </div>
+        <label class="field">隧道名称
+          <input id="tunnel-name" type="text" placeholder="workbuddy" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field check-row">
+          <input id="tunnel-dns-force" type="checkbox"> 覆盖已有 DNS 记录（域名已有 A/AAAA/CNAME 时）
+        </label>
+        <div class="row actions-row">
+          <button type="button" id="btn-tunnel-provision" class="primary">创建隧道并绑定域名</button>
+        </div>
+        <p class="hint">授权完成后会自动保存本机证书；创建隧道会生成本机凭据并写入 ingress，随后为绑定域名创建或覆盖 CNAME 记录。</p>
+      </div>
       <label class="field">绑定域名
         <input id="tunnel-domain" type="text" placeholder="work.example.com" autocomplete="off" spellcheck="false">
       </label>
-      <p class="hint">在 Cloudflare Zero Trust → Networks → Tunnels 创建命名隧道，Public Hostname 指向 <span class="mono">http://127.0.0.1:<span id="tunnel-domain-port">7864</span></span>，再粘贴 Tunnel Token。</p>
+      <p class="hint" id="tunnel-cli-domain-hint" hidden>CLI 授权模式下，修改绑定域名后需要重新点击「创建隧道并绑定域名」来更新 DNS 路由。</p>
       <div class="row actions-row">
         <button type="button" id="btn-tunnel-save" class="primary">保存设置</button>
         <button type="button" id="btn-tunnel-start">启动命名隧道</button>

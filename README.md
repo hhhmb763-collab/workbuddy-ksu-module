@@ -93,23 +93,28 @@ WebUI 使用固定底栏在「首页」与「穿透」之间切换：首页管�
 
 - 关闭时立即停止正在运行的 `cloudflared`，并隐藏状态、临时穿透、命名隧道、自启动与日志卡片；
 - 关闭时同时清除自启动标记，重新打开后不会自动启动隧道，需要手动选择临时穿透或命名隧道；
-- 配置（模式、域名、Token）仍保存在本机；Token 不会被读回，只能覆盖或清除。
+- 配置（模式、域名、Token、授权方式、CLI 隧道名称/ID）仍保存在本机；Token 不会被读回，只能覆盖或清除。
 
 开启后可使用两种模式：
 
 | 模式 | 说明 |
 |---|---|
 | 临时穿透（Quick Tunnel） | 点击「申请临时穿透」直接向 Cloudflare 申请随机 `https://*.trycloudflare.com` 地址，无需账号或域名，每次重启地址都会变化；适合临时远程访问。 |
-| 命名隧道（Named Tunnel） | 在 Cloudflare Zero Trust → Networks → Tunnels 创建隧道，Public Hostname 指向 `http://127.0.0.1:<面板端口>`，把 Tunnel Token 粘贴到设置中并填写绑定域名，再点「保存设置」/「启动命名隧道」。 |
+| 命名隧道（Named Tunnel） | 支持 Tunnel Token 与 CLI 授权两种授权方式，见下文。 |
 
-命令行等价操作：`wbctl tunnel-set <quick|named> <0|1> <0|1> <domain> [token|-|CLEAR]`、`wbctl tunnel-start [quick|named]`、`wbctl tunnel-quick`、`wbctl tunnel-stop`、`wbctl logs tunnel [行数]`。
+命名隧道的授权方式：
+
+- **Tunnel Token**：在 Cloudflare Zero Trust → Networks → Tunnels 创建隧道，Public Hostname 指向 `http://127.0.0.1:<面板端口>`，把 Tunnel Token 粘贴到设置中并填写绑定域名，再点「保存设置」/「启动命名隧道」。如果 Zero Trust 控制台要求绑定付款方式，可改用下面的 CLI 授权。
+- **CLI 授权（本地托管隧道）**：走 `cloudflared tunnel login` 的域名授权流程，不在 Zero Trust 控制台创建隧道。需要域名已托管在 Cloudflare 账户下。点击「登录 Cloudflare」后生成授权链接，可在手机或其他设备浏览器打开；`cloudflared` 保持运行并自动保存本机证书。授权完成后填写隧道名称和绑定域名，点击「创建隧道并绑定域名」会创建（或复用同名）隧道、生成本机凭据、写入 ingress 配置并创建 DNS CNAME；随后点「启动命名隧道」。可勾选「覆盖已有 DNS 记录」处理域名已有 A/AAAA/CNAME 的情况。
+
+命令行等价操作：`wbctl tunnel-set <quick|named> <0|1> <0|1> <domain> [token|-|CLEAR] [token|cli]`、`wbctl tunnel-start [quick|named]`、`wbctl tunnel-quick`、`wbctl tunnel-stop`、`wbctl tunnel-login`、`wbctl tunnel-login-stop`、`wbctl tunnel-provision <name> <domain> [0|1]`、`wbctl logs tunnel [行数]`、`wbctl logs tunnel-login [行数]`。
 
 其它行为：
 
 - **状态**：每 15 秒刷新，显示 `cloudflared` 是否运行、运行模式，公网地址支持一键复制并在浏览器打开；
-- **自启动**：独立的开关，和总开关同时开启时，模块服务启动/重启或手机重启后会按所选模式自动拉起隧道（命名隧道需要已保存 Token）；
+- **自启动**：独立的开关，和总开关同时开启时，模块服务启动/重启或手机重启后会按所选模式自动拉起隧道（命名隧道需要已保存 Token，或已完成 CLI 授权并创建隧道）；
 - **日志**：显示 `/data/adb/workbuddy/logs/tunnel.log` 最近 200 行，日志中的 Token 会被替换为 `<redacted>`，支持手动刷新；
-- **安全**：穿透只转发面板 `http://127.0.0.1:<面板端口>`，网关端口不会暴露；命名隧道的 Token 通过 0600 的临时文件传给进程后立即删除，不写入 `cloudflared` 命令行、日志与状态 JSON；配置文件 `/data/adb/workbuddy/tunnel.env` 权限为 0600；WebUI 保存 Token 时它会作为 `wbctl` 的 shell 参数短暂出现在 `ksu.exec` 执行的命令中（Android 默认 `hidepid` 下其他应用不可见）；
+- **安全**：穿透只转发面板 `http://127.0.0.1:<面板端口>`，网关端口不会暴露；命名隧道的 Token 通过 0600 的临时文件传给进程后立即删除，不写入 `cloudflared` 命令行、日志与状态 JSON；CLI 授权的 `cert.pem`、隧道凭据 `<tunnel-id>.json` 与 `config.yml` 保存在 `/data/adb/workbuddy/.cloudflared/`（目录 0700，文件 0600），随数据目录保留；配置文件 `/data/adb/workbuddy/tunnel.env` 权限为 0600；WebUI 保存 Token 时它会作为 `wbctl` 的 shell 参数短暂出现在 `ksu.exec` 执行的命令中（Android 默认 `hidepid` 下其他应用不可见）；授权链接包含一次性的登录状态参数，不要转发给不可信的人；
 - **停用**：点击「停止」或关闭总开关都会结束对应进程；`wbctl service stop all` / `restart all` 也会同时停止隧道（`restart all` 在总开关与自启动都开启时重新拉起）。
 
 ### 5. 其它功能
@@ -128,7 +133,8 @@ WebUI 使用固定底栏在「首页」与「穿透」之间切换：首页管�
 ```
 /data/adb/workbuddy/
 ├── settings.env                 # AUTOSTART / UPSTREAM_PORT / MANAGER_PORT（0600）
-├── tunnel.env                   # TUNNEL_ENABLED / TUNNEL_AUTOSTART / TUNNEL_MODE / TUNNEL_DOMAIN / TUNNEL_TOKEN（0600）
+├── tunnel.env                   # TUNNEL_ENABLED / TUNNEL_AUTOSTART / TUNNEL_MODE / TUNNEL_DOMAIN / TUNNEL_TOKEN / TUNNEL_AUTH / TUNNEL_NAME / TUNNEL_ID（0600）
+├── .cloudflared/                # CLI 授权：cert.pem、<tunnel-id>.json、config.yml（目录 0700，文件 0600）
 ├── runtime.env                  # 启动时生成的 WB_* 环境（0600）
 ├── resolv.conf / hosts          # 从 Android 网络生成，bind 进 rootfs
 ├── upstream/config.json         # 上游配置，api_key 首次随机生成（0600）
@@ -138,7 +144,7 @@ WebUI 使用固定底栏在「首页」与「穿透」之间切换：首页管�
 │   ├── manager.db               # 面板数据库
 │   ├── users.json               # 管理用户与密码哈希（0600）
 │   └── initial-admin-password.txt
-├── logs/                        # manager.log / wb2api.log / module.log / tunnel.log ...
+├── logs/                        # manager.log / wb2api.log / module.log / tunnel.log / tunnel-login.log ...
 ├── run/                         # PID 文件（含 tunnel.pid / tunnel.mode）
 └── backups/                     # 预留
 ```
@@ -147,6 +153,7 @@ WebUI 使用固定底栏在「首页」与「穿透」之间切换：首页管�
 - 卸载模块不会删除 `/data/adb/workbuddy`；重新安装后配置和账号仍在。
 - 所有含凭据的文件都在 `0700` 目录、`0600` 文件权限下创建（`umask 077`）。
 - Tunnel Token 只保存在 `tunnel.env`（0600），临时传给 `cloudflared` 的 `/data/run/tunnel.token` 文件在读取后立即删除；状态 JSON 只返回 `tunnel_token_set`，日志读取会把 Token 替换为 `<redacted>`。
+- CLI 授权模式下，证书和隧道凭据只保存在 `.cloudflared/`（`cert.pem` 由 `cloudflared tunnel login` 生成，隧道凭据在创建隧道时生成），不写入状态 JSON；`tunnel.env` 只记录授权方式、隧道名称、隧道 ID 和绑定域名。
 - WebUI 不会把密码/密钥写入日志；`module.log` 只记录启停与错误。Rootfs 的 `/etc/resolv.conf`、`/etc/hosts` 由 proot 在启动时绑定，不包含设备私密信息。
 - 管理员仍建议首次登录后在面板「设置 → 管理用户」修改密码；面板自带接口密钥管理。
 - 面板自带的「一键更新 / 系统更新」在模块形态下已禁用：组装时排除了 `server/deploy/update.py`，请只通过 KernelSU Manager 更新模块，避免面板改写模块内代码。面板里对应的更新入口会提示不可用。
@@ -246,6 +253,8 @@ FORCE_REVISION=1 GH_TOKEN=*** scripts/monitor-upstream.sh
 | 更新后服务没变 | 模块更新需要重启；WebUI 中手动「全部重启」也可立即生效 |
 | 开启内网穿透后申请临时地址失败 | 查看「穿透 → 穿透日志」；确认设备能访问 Cloudflare，或稍后重试（临时隧道依赖 `trycloudflare.com` 分配） |
 | 命名隧道启动失败 | 确认已保存 Tunnel Token、Cloudflare 后台 Public Hostname 指向 `http://127.0.0.1:<面板端口>`，并查看穿透日志 |
+| 登录 Cloudflare 后没有证书 | 查看 `logs/tunnel-login.log`；确认授权链接在有效期内完成、域名已在 Cloudflare 账户下，且手机网络能访问 Cloudflare；必要时重新点击「登录 Cloudflare」 |
+| CLI 创建隧道/绑定域名失败 | 确认已完成登录、隧道名称只含字母数字点/下划线/短横线；域名已有 DNS 记录时勾选「覆盖已有 DNS 记录」；同名隧道若在其他机器创建，需要先删除或换名称 |
 | 关闭开启内网穿透后无法启动隧道 | 总开关关闭时 `wbctl` 会拒绝启动隧道（避免误开）；请重新打开总开关后再手动启动 |
 | 想完全重置数据 | 停止服务后删除 `/data/adb/workbuddy`（会丢失账号、密钥、面板数据，操作前先备份） |
 

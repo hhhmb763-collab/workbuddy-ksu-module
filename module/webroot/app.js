@@ -108,6 +108,28 @@
     }
   }
 
+  function openExternalUrl(url, okMessage) {
+    return rawExec('am start -a android.intent.action.VIEW -d ' + shQuote(url)).then(function (res) {
+      if (res.errno !== 0) throw new Error(String(res.stderr || '').trim() || 'am start 失败');
+      toast(okMessage || '已在浏览器中打开');
+    }).catch(function () {
+      toast('无法自动打开，请复制链接到浏览器：' + url, true);
+    });
+  }
+
+  function syncTunnelAuthUI() {
+    var checked = document.querySelector('input[name="tunnel-auth"]:checked');
+    var auth = checked ? checked.value : 'token';
+    var tokenGroup = $('tunnel-token-group');
+    if (tokenGroup) tokenGroup.hidden = auth !== 'token';
+    var cliGroup = $('tunnel-cli-group');
+    if (cliGroup) cliGroup.hidden = auth !== 'cli';
+    var cliHint = $('tunnel-cli-domain-hint');
+    if (cliHint) cliHint.hidden = auth !== 'cli';
+    var saveBtn = $('btn-tunnel-save');
+    if (saveBtn) saveBtn.hidden = auth === 'cli';
+  }
+
   function renderTunnel() {
     if (!state) return;
     var running = !!state.tunnel_running;
@@ -142,6 +164,12 @@
     if (!modeFocused) {
       document.querySelectorAll('input[name="tunnel-mode"]').forEach(function (r) { r.checked = (r.value === savedMode); });
     }
+    var auth = state.tunnel_auth || 'token';
+    var authFocused = document.activeElement && document.activeElement.name === 'tunnel-auth';
+    if (!authFocused) {
+      document.querySelectorAll('input[name="tunnel-auth"]').forEach(function (r) { r.checked = (r.value === auth); });
+    }
+    syncTunnelAuthUI();
     var auto = $('tunnel-autostart');
     if (auto && document.activeElement !== auto) auto.checked = autostart;
     setInput('tunnel-domain', state.tunnel_domain || '');
@@ -149,6 +177,29 @@
     if (tokenInput) tokenInput.placeholder = state.tunnel_token_set ? '已保存 Token（留空保持不变）' : '粘贴 Cloudflare Tunnel Token';
     var tokenHint = $('tunnel-token-hint');
     if (tokenHint) tokenHint.textContent = state.tunnel_token_set ? '已保存 Token（仅在本机保存，不回显内容）。' : '尚未保存 Token；Token 只会保存在本机（0600 权限），不会写入日志或在状态接口中回显。';
+    var nameInput = $('tunnel-name');
+    if (nameInput && !nameInput.value.trim()) nameInput.value = state.tunnel_name || 'workbuddy';
+    var loginRunning = !!state.tunnel_login_running;
+    var certSet = !!state.tunnel_cert_set;
+    var loginUrl = state.tunnel_login_url || '';
+    var loginBox = $('tunnel-login-box');
+    if (loginBox) {
+      loginBox.hidden = !(loginRunning && loginUrl);
+      if (loginRunning && loginUrl) $('tunnel-login-url').textContent = loginUrl;
+    }
+    var loginBtn = $('btn-tunnel-login');
+    if (loginBtn) {
+      loginBtn.disabled = loginRunning;
+      loginBtn.textContent = loginRunning ? '等待授权…' : (certSet ? '重新登录 Cloudflare' : '登录 Cloudflare');
+    }
+    var loginStop = $('btn-tunnel-login-stop');
+    if (loginStop) loginStop.hidden = !loginRunning;
+    var loginState = $('tunnel-login-state');
+    if (loginState) {
+      if (loginRunning) loginState.textContent = loginUrl ? '等待浏览器授权，授权完成后会自动保存本机证书…' : '正在申请 Cloudflare 授权链接…';
+      else if (certSet) loginState.textContent = '已登录 Cloudflare（本机证书已保存）';
+      else loginState.textContent = '尚未登录 Cloudflare';
+    }
     var stop = $('btn-tunnel-stop');
     if (stop) stop.disabled = !running;
   }
@@ -330,10 +381,14 @@
 
   function tunnelForm() {
     var checked = document.querySelector('input[name="tunnel-mode"]:checked');
+    var authChecked = document.querySelector('input[name="tunnel-auth"]:checked');
     return {
       mode: checked ? checked.value : 'quick',
+      auth: authChecked ? authChecked.value : 'token',
       domain: ($('tunnel-domain').value || '').trim(),
+      name: ($('tunnel-name').value || '').trim(),
       token: ($('tunnel-token').value || '').trim(),
+      dnsForce: !!(($('tunnel-dns-force') || {}).checked),
       feature: !!(($('tunnel-feature') || {}).checked),
       autostart: !!(($('tunnel-autostart') || {}).checked)
     };
@@ -344,8 +399,12 @@
       toast('绑定域名格式不正确，例如 work.example.com', true);
       return false;
     }
-    if (f.token && !/^[A-Za-z0-9._+/=-]{16,}$/.test(f.token)) {
+    if (f.auth === 'token' && f.token && !/^[A-Za-z0-9._+/=-]{16,}$/.test(f.token)) {
       toast('Tunnel Token 格式不正确', true);
+      return false;
+    }
+    if (f.auth === 'cli' && f.name && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f.name)) {
+      toast('隧道名称格式不正确（字母、数字、点、下划线、短横线，最长 64）', true);
       return false;
     }
     return true;
@@ -356,8 +415,14 @@
     var f = tunnelForm();
     if (!validateTunnelForm(f)) return;
     var tokenArg = tokenOverride !== undefined ? tokenOverride : (f.token || '-');
+    var domainArg = f.domain;
+    if (f.auth === 'cli' && keepInput) {
+      // CLI hostnames are only routed by tunnel-provision; toggling switches
+      // must not save an unrouted domain.
+      domainArg = (state && state.tunnel_domain) || '';
+    }
     var cmd = 'tunnel-set ' + shQuote(f.mode) + ' ' + shQuote(f.feature ? '1' : '0') + ' ' +
-      shQuote(f.autostart ? '1' : '0') + ' ' + shQuote(f.domain) + ' ' + shQuote(tokenArg);
+      shQuote(f.autostart ? '1' : '0') + ' ' + shQuote(domainArg) + ' ' + shQuote(tokenArg) + ' ' + shQuote(f.auth);
     busy = true;
     toast('正在保存隧道设置…');
     wbctl(cmd).then(function (out) {
@@ -398,17 +463,30 @@
       toast('请先开启内网穿透', true);
       return;
     }
-    if (!f.token && !(state && state.tunnel_token_set)) {
+    if (f.auth === 'cli') {
+      if (!(state && state.tunnel_cert_set) || !(state && state.tunnel_id)) {
+        toast('请先完成 Cloudflare 登录授权并创建隧道', true);
+        return;
+      }
+      if (!f.domain) {
+        toast('请填写绑定域名', true);
+        return;
+      }
+      if (f.domain !== (state.tunnel_domain || '')) {
+        toast('绑定域名已修改，请先点击「创建隧道并绑定域名」', true);
+        return;
+      }
+    } else if (!f.token && !(state && state.tunnel_token_set)) {
       toast('请先填写 Tunnel Token', true);
       return;
     }
-    var tokenArg = f.token || '-';
+    var tokenArg = f.auth === 'cli' ? '-' : (f.token || '-');
     busy = true;
     toast('正在保存并启动命名隧道…');
     wbctl('tunnel-set ' + shQuote('named') + ' ' + shQuote('1') + ' ' +
-        shQuote(f.autostart ? '1' : '0') + ' ' + shQuote(f.domain) + ' ' + shQuote(tokenArg))
+        shQuote(f.autostart ? '1' : '0') + ' ' + shQuote(f.domain) + ' ' + shQuote(tokenArg) + ' ' + shQuote(f.auth))
       .then(function () {
-        $('tunnel-token').value = '';
+        if (f.auth === 'token') $('tunnel-token').value = '';
         return wbctl('tunnel-start named');
       })
       .then(function (out) {
@@ -421,6 +499,82 @@
         busy = false;
         refreshStatus();
         loadTunnelLog();
+      });
+  }
+
+  function startTunnelLogin() {
+    if (busy) return;
+    if (!tunnelForm().feature) {
+      toast('请先开启内网穿透', true);
+      return;
+    }
+    busy = true;
+    toast('正在申请 Cloudflare 授权链接…');
+    wbctl('tunnel-login').then(function (out) {
+      var url = '';
+      String(out || '').split('\n').forEach(function (line) {
+        if (!url && /^https:\/\/\S+$/.test(line.trim())) url = line.trim();
+      });
+      if (url) {
+        $('tunnel-login-url').textContent = url;
+        $('tunnel-login-box').hidden = false;
+      }
+      toast(url ? '授权链接已生成，请在浏览器打开完成登录' : (lastLine(out) || '授权请求已发送'));
+    }).catch(function (e) {
+      toast('登录失败：' + e.message, true);
+    }).then(function () {
+      busy = false;
+      refreshStatus();
+    });
+  }
+
+  function stopTunnelLogin() {
+    if (busy) return;
+    busy = true;
+    wbctl('tunnel-login-stop').then(function (out) {
+      toast(lastLine(out) || '已取消 Cloudflare 授权');
+    }).catch(function (e) {
+      toast('取消失败：' + e.message, true);
+    }).then(function () {
+      busy = false;
+      refreshStatus();
+    });
+  }
+
+  function provisionTunnel() {
+    if (busy) return;
+    var f = tunnelForm();
+    if (!validateTunnelForm(f)) return;
+    if (!f.feature) {
+      toast('请先开启内网穿透', true);
+      return;
+    }
+    if (!f.name) {
+      toast('请填写隧道名称', true);
+      return;
+    }
+    if (!f.domain) {
+      toast('请填写绑定域名', true);
+      return;
+    }
+    if (!(state && state.tunnel_cert_set)) {
+      toast('请先完成 Cloudflare 登录授权', true);
+      return;
+    }
+    busy = true;
+    toast('正在创建隧道并绑定域名，请稍候…');
+    wbctl('tunnel-provision ' + shQuote(f.name) + ' ' + shQuote(f.domain) + ' ' +
+        shQuote(f.dnsForce ? '1' : '0'))
+      .then(function (out) {
+        toast(lastLine(out) || 'CLI 隧道已创建并绑定域名');
+      })
+      .catch(function (e) {
+        toast('创建失败：' + e.message, true);
+      })
+      .then(function () {
+        busy = false;
+        refreshStatus();
+        if (currentPage === 'tunnel') loadTunnelLog();
       });
   }
 
@@ -584,6 +738,27 @@
       saveTunnelSettings(f.token || '-', false);
     });
     $('btn-tunnel-start').addEventListener('click', startNamedTunnel);
+    document.querySelectorAll('input[name="tunnel-auth"]').forEach(function (r) {
+      r.addEventListener('change', function () {
+        syncTunnelAuthUI();
+        saveTunnelSettings('-', true);
+      });
+    });
+    $('btn-tunnel-login').addEventListener('click', startTunnelLogin);
+    $('btn-tunnel-login-stop').addEventListener('click', stopTunnelLogin);
+    $('btn-tunnel-provision').addEventListener('click', provisionTunnel);
+    $('btn-copy-login-url').addEventListener('click', function () {
+      var url = $('tunnel-login-url').textContent;
+      if (!url || url === '—') { toast('还没有授权链接', true); return; }
+      copyText(url).then(function (ok) {
+        toast(ok ? '授权链接已复制' : '复制失败，请长按链接手动复制', !ok);
+      });
+    });
+    $('btn-open-login-url').addEventListener('click', function () {
+      var url = $('tunnel-login-url').textContent;
+      if (!url || url === '—') { toast('还没有授权链接', true); return; }
+      openExternalUrl(url, '已在浏览器中打开授权链接');
+    });
     $('btn-tunnel-clear-token').addEventListener('click', function () {
       saveTunnelSettings('CLEAR', false);
     });
@@ -618,6 +793,11 @@
         if (currentPage === 'tunnel') loadTunnelLog();
       }
     }, 15000);
+    setInterval(function () {
+      if (!busy && !document.hidden && currentPage === 'tunnel' && state && state.tunnel_login_running) {
+        refreshStatus();
+      }
+    }, 2000);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
