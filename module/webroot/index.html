@@ -235,6 +235,17 @@
             <button type="button" id="btn-open-login-url" class="ghost">在浏览器打开</button>
           </div>
         </div>
+        <details class="cert-import" id="tunnel-cert-details">
+          <summary>手动导入 cert.pem（浏览器下载证书时）</summary>
+          <p class="hint">如果浏览器把证书下载成 <span class="mono">cert.pem</span> 而没有自动保存，请选择该文件，或打开下载的 cert.pem 复制内容后粘贴到下方导入。</p>
+          <input type="file" id="tunnel-cert-file" accept=".pem,.txt,text/plain">
+          <label class="field">或粘贴 cert.pem 内容
+            <textarea id="tunnel-cert-text" rows="3" placeholder="-----BEGIN ARGO TUNNEL TOKEN-----" spellcheck="false"></textarea>
+          </label>
+          <div class="row actions-row">
+            <button type="button" id="btn-tunnel-cert-import">导入证书</button>
+          </div>
+        </details>
         <label class="field">隧道名称
           <input id="tunnel-name" type="text" placeholder="workbuddy" autocomplete="off" spellcheck="false">
         </label>
