@@ -10,6 +10,8 @@
 - 隧道登录授权请求经宿主控制代理执行，离开 KernelSU Manager 打开浏览器时授权进程不会被管理器后台回收。
 - WebUI 命名隧道支持 **Tunnel Token / CLI 授权** 切换：登录 Cloudflare、复制/在浏览器打开授权链接、取消登录、设置隧道名称与覆盖已有 DNS 选项、创建隧道并绑定域名。
 - CLI 授权证书、隧道凭据与配置保存在 `/data/adb/workbuddy/.cloudflared/`（0700/0600），隧道运行日志仍为 `tunnel.log`，授权日志为 `tunnel-login.log`。
+- `tunnel-provision` 经宿主控制代理执行并固定把隧道模式保存为 `named`；授权成功后清空含一次性授权链接的 `tunnel-login.log`，并把 `cert.pem` 权限收敛为 0600。
+- 版本升至 `v0.0.7`（versionCode 7）。
 
 ### 文档
 

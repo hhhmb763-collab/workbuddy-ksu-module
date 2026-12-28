@@ -84,6 +84,24 @@ while true; do
           else
             out="invalid tunnel login request"; rc=1
           fi ;;
+        "tunnel-provision "*)
+          set -- $action
+          if [ $# -eq 4 ]; then
+            case "$2" in
+              ''|*[!A-Za-z0-9._-]*|.*|-*) out="invalid tunnel provision request"; rc=1 ;;
+              *)
+                case "$3" in
+                  ''|*[!A-Za-z0-9.-]*|.*|*..*|*.) out="invalid tunnel provision request"; rc=1 ;;
+                  *)
+                    case "$4" in
+                      0|1) out=$(WB_AGENT_DIRECT=1 sh "$WB" tunnel-provision "$2" "$3" "$4" 2>&1); rc=$? ;;
+                      *) out="invalid tunnel provision request"; rc=1 ;;
+                    esac ;;
+                esac ;;
+            esac
+          else
+            out="invalid tunnel provision request"; rc=1
+          fi ;;
         "set-ports "*)
           set -- $action
           case "${2:-}" in ''|*[!0-9]*) out="invalid set-ports request";; *)

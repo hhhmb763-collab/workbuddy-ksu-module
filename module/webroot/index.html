@@ -244,7 +244,7 @@
         <div class="row actions-row">
           <button type="button" id="btn-tunnel-provision" class="primary">创建隧道并绑定域名</button>
         </div>
-        <p class="hint">授权完成后会自动保存本机证书；创建隧道会生成本机凭据并写入 ingress，随后为绑定域名创建或覆盖 CNAME 记录。</p>
+        <p class="hint">授权完成后会自动保存本机证书；创建隧道会生成本机凭据并写入 ingress，随后为绑定域名创建或覆盖 CNAME 记录。创建与绑定在宿主控制代理中执行，需要数秒。</p>
       </div>
       <label class="field">绑定域名
         <input id="tunnel-domain" type="text" placeholder="work.example.com" autocomplete="off" spellcheck="false">

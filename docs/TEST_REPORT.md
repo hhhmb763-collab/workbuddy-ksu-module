@@ -101,6 +101,7 @@ WebUI 在 jsdom 中通过 mock `ksu.exec`（把命令交给真实 `wbctl`、用 
 - `wbctl tunnel-provision workbuddy work.example.com 0`：先 `tunnel list --name` 查询，未找到则 `tunnel create`，保存 `TUNNEL_AUTH=cli`、`TUNNEL_NAME=workbuddy`、`TUNNEL_ID=<uuid>`、`TUNNEL_DOMAIN=work.example.com`，生成 `/data/.cloudflared/<id>.json` 与 `config.yml`（ingress 指向当前面板端口）；同时验证了非法隧道名称/域名被拒绝、未登录时被拒绝。
 - `wbctl tunnel-start named`（`TUNNEL_AUTH=cli`）：按 `config.yml` 启动，等待本次启动日志中的 `Registered tunnel connection`；`wbctl tunnel-stop` 正常停止。Token 模式与 Quick Tunnel 回归仍通过。
 - `tunnel-login` / `tunnel-login-stop` 经 `wbhostd.sh` 宿主控制代理执行：测试里启动代理后请求被代理处理，返回授权链接/停止结果，确认授权进程不会绑定管理器 cgroup。
+- 复核项：登录成功后 `tunnel-login.log` 被清空、`cert.pem` 为 0600；`tunnel-provision` 也经宿主代理执行成功，并把 `TUNNEL_MODE` 固定保存为 `named`（即使原配置为 quick）。
 
 WebUI（jsdom + mock `ksu.exec` + 真实 wbctl）新增验证：
 

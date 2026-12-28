@@ -748,7 +748,7 @@ start_tunnel_login() {
   write_network_files || { err "无法生成 DNS/hosts 配置"; return 1; }
   : > "$TUNNEL_LOGIN_LOG" || { err "无法写入授权日志"; return 1; }
   chmod 600 "$TUNNEL_LOGIN_LOG" 2>/dev/null || true
-  inner='exec /app/cloudflared/cloudflared tunnel login'
+  inner='/app/cloudflared/cloudflared tunnel login; rc=$?; if [ "$rc" -eq 0 ]; then : > /data/logs/tunnel-login.log; fi; exit $rc'
   log "start tunnel login"
   if [ "$RUNNER" = "chroot" ]; then
     launch_detached "$TUNNEL_LOGIN_PID" "$TUNNEL_LOGIN_LOG" "$TUNNEL_LOGIN_LOG" \
@@ -787,6 +787,7 @@ start_tunnel_login() {
 
 cmd_tunnel_login_stop() {
   stop_tunnel_login
+  : > "$TUNNEL_LOGIN_LOG" 2>/dev/null || true
   echo "已取消 Cloudflare 授权"
   return 0
 }
@@ -843,7 +844,7 @@ cmd_tunnel_provision() {
   fi
   _route=$(run_cloudflared "$_inner" 2>&1) || { err "绑定域名失败：$(printf '%s' "$_route" | tail -n 3)"; return 1; }
   TUNNEL_AUTH=cli; TUNNEL_NAME=$_name; TUNNEL_ID=$_id; TUNNEL_DOMAIN=$_domain
-  if ! write_tunnel_config "$TUNNEL_MODE" "$TUNNEL_ENABLED" "$TUNNEL_AUTOSTART" "$_domain" "$TUNNEL_TOKEN" cli "$_name" "$_id"; then
+  if ! write_tunnel_config named "$TUNNEL_ENABLED" "$TUNNEL_AUTOSTART" "$_domain" "$TUNNEL_TOKEN" cli "$_name" "$_id"; then
     err "保存隧道设置失败"
     return 1
   fi
@@ -954,7 +955,12 @@ cmd_status() {
   t_enabled=false; [ "$TUNNEL_ENABLED" = "1" ] && t_enabled=true
   t_autostart=false; [ "$TUNNEL_AUTOSTART" = "1" ] && t_autostart=true
   t_token=false; [ -n "$TUNNEL_TOKEN" ] && t_token=true
-  t_cert=false; [ -s "$TUNNEL_CF_DIR/cert.pem" ] && t_cert=true
+  t_cert=false
+  if [ -s "$TUNNEL_CF_DIR/cert.pem" ]; then
+    t_cert=true
+    chmod 700 "$TUNNEL_CF_DIR" 2>/dev/null || true
+    chmod 600 "$TUNNEL_CF_DIR/cert.pem" 2>/dev/null || true
+  fi
   t_login_run=false; t_login_url=""
   if service_running "$TUNNEL_LOGIN_PID" tunnel-login; then
     t_login_run=true
@@ -1249,6 +1255,16 @@ main() {
       if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running; then
         agent_request "$cmd"
         return $?
+      fi
+      ;;
+    tunnel-provision)
+      if [ "${WB_AGENT_DIRECT:-0}" != "1" ] && agent_running; then
+        _tp_name=${1:-}; _tp_domain=${2:-}; _tp_force=${3:-0}
+        case "$_tp_force" in 0|1) ;; *) _tp_force=0;; esac
+        if valid_tunnel_name "$_tp_name" && valid_domain "$_tp_domain"; then
+          agent_request "tunnel-provision $_tp_name $_tp_domain $_tp_force"
+          return $?
+        fi
       fi
       ;;
   esac
