@@ -1,5 +1,11 @@
 # 变更记录
 
+## v0.0.8 — 未发布
+
+### 修复
+
+- 手机浏览器授权后会下载 `cert.pem` 而不是自动保存给 `cloudflared`（日志停在 `Waiting for login...`）；新增 WebUI「手动导入 cert.pem」：可选择文件或粘贴内容，`wbctl tunnel-cert-import` 校验 `ARGO TUNNEL TOKEN` 标记、Base64 JSON 结构（`zoneID`/`accountID`/`apiToken`）后保存并停止等待中的登录进程。
+
 ## v0.0.7 — 2026-12-28
 
 ### 新增

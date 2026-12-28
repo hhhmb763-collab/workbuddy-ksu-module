@@ -196,7 +196,7 @@
     if (loginStop) loginStop.hidden = !loginRunning;
     var loginState = $('tunnel-login-state');
     if (loginState) {
-      if (loginRunning) loginState.textContent = loginUrl ? '等待浏览器授权，授权完成后会自动保存本机证书…' : '正在申请 Cloudflare 授权链接…';
+      if (loginRunning) loginState.textContent = loginUrl ? '等待浏览器授权；若浏览器下载了 cert.pem，请在下方手动导入。' : '正在申请 Cloudflare 授权链接…';
       else if (certSet) loginState.textContent = '已登录 Cloudflare（本机证书已保存）';
       else loginState.textContent = '尚未登录 Cloudflare';
     }
@@ -578,6 +578,32 @@
       });
   }
 
+  function importTunnelCert(text) {
+    if (busy) return;
+    var pem = String(text || '').replace(/\r/g, '').trim();
+    if (!pem) {
+      toast('请选择或粘贴 cert.pem 内容', true);
+      return;
+    }
+    if (pem.indexOf('BEGIN ARGO TUNNEL TOKEN') < 0 || pem.indexOf('END ARGO TUNNEL TOKEN') < 0) {
+      toast('不是 cloudflared 下载的 cert.pem', true);
+      return;
+    }
+    busy = true;
+    toast('正在导入 Cloudflare 证书…');
+    wbctl('tunnel-cert-import ' + shQuote(pem)).then(function (out) {
+      toast(lastLine(out) || 'Cloudflare 证书已导入');
+      $('tunnel-cert-text').value = '';
+      var file = $('tunnel-cert-file');
+      if (file) file.value = '';
+    }).catch(function (e) {
+      toast('导入失败：' + e.message, true);
+    }).then(function () {
+      busy = false;
+      refreshStatus();
+    });
+  }
+
   function stopTunnel() {
     if (busy) return;
     busy = true;
@@ -758,6 +784,18 @@
       var url = $('tunnel-login-url').textContent;
       if (!url || url === '—') { toast('还没有授权链接', true); return; }
       openExternalUrl(url, '已在浏览器中打开授权链接');
+    });
+    $('btn-tunnel-cert-import').addEventListener('click', function () {
+      importTunnelCert($('tunnel-cert-text').value);
+    });
+    $('tunnel-cert-file').addEventListener('change', function (e) {
+      var file = e.target.files && e.target.files[0];
+      if (!file) return;
+      if (file.size > 16384) { toast('证书文件过大', true); return; }
+      var reader = new FileReader();
+      reader.onload = function () { importTunnelCert(String(reader.result || '')); };
+      reader.onerror = function () { toast('读取证书文件失败', true); };
+      reader.readAsText(file);
     });
     $('btn-tunnel-clear-token').addEventListener('click', function () {
       saveTunnelSettings('CLEAR', false);
